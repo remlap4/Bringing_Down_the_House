@@ -1,4 +1,4 @@
-# NBA moneyline observation contract, version 1
+# NBA observation contract, version 1
 
 `moneyline_contract.validate_observation()` is the executable contract; the JSON
 fixture in `tests/fixtures/moneyline-v1.json` is entirely synthetic. This document
@@ -17,12 +17,15 @@ Unexpected fields and future schema versions are rejected until migrated.
 | observed_at_utc | When DOM and rendered text were captured together; never infer book update time |
 | source_updated_at_utc | Explicit source update timestamp only; otherwise null |
 | event | NBA source ID, nullable canonical ID/season, two original participant names with nullable canonical IDs and explicit unknown roles, displayed/resolved schedule, and status evidence |
-| market | Moneyline, no handicap, full_game or unknown period, nullable overtime semantics, versioned rule ID/status, and original label |
+| market | Moneyline with null line and full_game or unknown period, or full_game spread with two opposing signed line strings. Both store nullable overtime semantics, versioned rule ID/status, and original label |
 | selections | Exactly one outcome per participant_index (0/1); source IDs may be null; retain original odds and format alongside finite decimal price > 1 |
 | provenance | Parser version, original HTML hash, capture start, nullable observed region, and portable relative evidence path |
 | verification | passed/failed/unverified price check and method; kept separate from rule review and event matching |
 
-Participant list order is source display order, not an assertion of home/away.
+Participant list order is source display order. Home and away roles are independent.
+A spread's `market.line` is indexed by participant, so each selection shares the
+line at its `participant_index`. Both original strings are preserved, including
+sign and decimal precision. The two values must be exact opposites.
 Canonical identity and season remain null until explicitly resolved. A timezone-
 unresolved start stays null. Unknown settlement semantics remain unknown even
 when a general rules page has been reviewed; quote-to-rule binding is separate.

@@ -1,4 +1,4 @@
-"""Resolve two archived NBA moneylines and check settlement compatibility offline."""
+"""Resolve two archived NBA markets and check settlement compatibility offline."""
 import argparse
 from collections import defaultdict
 from contextlib import closing
@@ -9,7 +9,7 @@ import re
 import sqlite3
 
 from history import encode, identifier, sha
-from moneyline_contract import fields, require, string, timestamp, validate_observation
+from moneyline_contract import fields, require, signed_spread, string, timestamp, validate_observation
 
 CONFIG = Path(__file__).resolve().parent / 'config'
 
@@ -136,6 +136,9 @@ class SettlementRules:
             self.bindings[observation_id] = binding
 
     def bind(self, record):
+        # The shipped rule registry has only been reviewed for moneylines.
+        if record['market']['type'] != 'moneyline':
+            return None, 'unsupported_market_rule_review'
         # Bind the full archived payload. An ID alone does not cover all quote fields.
         binding = self.bindings.get(record['observation_id'])
         if not binding:
@@ -203,6 +206,9 @@ def inspect_pair(records, left_id, right_id, *, event_reviews=(), rule_bindings=
             'schedule_history_utc': list(review.starts) if review else [],
             'outcome_team_ids': [teams[selection['participant_index']]
                                  for selection in record['selections']] if review else [],
+            'spread_lines_by_team': {
+                team: record['market']['line'][index] for index, team in enumerate(teams)
+            } if review and record['market']['type'] == 'spread' else {},
             'bound_rule_id': rule_id,
             'event_issue': event_error,
             'rule_issue': rule_error,
@@ -221,6 +227,15 @@ def inspect_pair(records, left_id, right_id, *, event_reviews=(), rule_bindings=
                 roles[team['role']].add(events.aliases.get(alias_key(team['source_name'])))
     if any(len(teams) > 1 for teams in roles.values()) or roles['home'] & roles['away']:
         reasons.append('conflicting_participant_roles')
+
+    if pair[0]['market']['type'] != pair[1]['market']['type']:
+        reasons.append('different_market_types')
+    elif pair[0]['market']['type'] == 'spread':
+        # Compare each team's signed handicap, independent of display order.
+        lines = [{team: signed_spread(line) for team, line in quote['spread_lines_by_team'].items()}
+                 for quote in quotes]
+        if all(lines) and left['canonical_event_id'] == right['canonical_event_id'] and lines[0] != lines[1]:
+            reasons.append('different_spread_lines')
 
     compatibility = rules.compatibility(left, right)
     if compatibility != 'compatible':

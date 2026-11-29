@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+import csv
 import io
 import json
 from pathlib import Path
@@ -68,6 +69,67 @@ class CollectionTests(unittest.TestCase):
         with sqlite3.connect(self.database) as connection:
             self.assertEqual(connection.execute('SELECT batch_id FROM imports').fetchall(),
                              [(manifest['batch_id'],)])
+
+    def spread_evidence(self):
+        captured = self.page.evaluate.return_value
+        captured['html'] = captured['html'].replace(
+            '<span data-testid="button-odds-market-board">−103</span>',
+            '<span data-testid="button-points-market-board">+3.5</span>'
+            '<span data-testid="button-odds-market-board">−103</span></button>'
+            '<button data-testid="component-builder-market-button-34936963-0HC87027629N350_1">'
+            '<span data-testid="button-points-market-board">-3.5</span>'
+            '<span data-testid="button-odds-market-board">−115</span>')
+        captured['text'] = ('OKC Thunder\nAT\nCLE Cavaliers\nSpread\nTotal\nMoneyline\n'
+                            '+3.5\n−103\nO\n221.5\n−110\n+150\n'
+                            '-3.5\n−115\nU\n221.5\n−110\n−179\nToday 7:40 PM\nMore Bets')
+        return captured
+
+    def test_collect_spread_preserves_paired_lines_in_history(self):
+        self.spread_evidence()
+        code, result = self.run_cli('--market', 'spread')
+        self.assertEqual((code, result['verified_pregame']), (0, 1))
+        snapshot = result['snapshot']
+        self.assertEqual(self.run_cli('--snapshot', snapshot)[0], 0)
+        with sqlite3.connect(self.database) as connection:
+            rows = [json.loads(payload) for (payload,) in connection.execute('SELECT payload FROM observations')]
+        spread = next(record for record in rows if record['market']['type'] == 'spread')
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(spread['market']['line'], ['+3.5', '-3.5'])
+        self.assertEqual([(side['participant_index'], side['odds_text']) for side in spread['selections']],
+                         [(0, '−103'), (1, '−115')])
+        self.assertEqual(history.check_archive(self.archive)['batches'], 2)
+        output = io.StringIO()
+        history.export_csv(self.database, output)
+        exported = {row['participant']: row['spread_line'] for row in csv.DictReader(io.StringIO(output.getvalue()))
+                    if row['market_type'] == 'spread'}
+        self.assertEqual(exported, {'OKC Thunder': '+3.5', 'CLE Cavaliers': '-3.5'})
+
+    def test_collect_accepts_integer_spreads(self):
+        captured = self.spread_evidence()
+        for key in ('html', 'text'):
+            captured[key] = captured[key].replace('+3.5', '+3').replace('-3.5', '-3')
+        code, result = self.run_cli('--market', 'spread')
+        self.assertEqual(code, 0, result)
+        _, _, (record,) = history.load_batch(self.archive, Path(result['manifest']))
+        self.assertEqual(record['market']['line'], ['+3', '-3'])
+
+    def test_collect_spread_rejects_reversed_and_noncomplementary_lines(self):
+        for value, message in [('-3.5', 'visible spread'), ('+4.5', 'exact opposites')]:
+            with self.subTest(value=value):
+                captured = self.spread_evidence()
+                if value == '-3.5':
+                    captured['text'] = captured['text'].replace('+3.5', 'FIRST').replace(
+                        '-3.5', '+3.5').replace('FIRST', '-3.5')
+                else:
+                    captured['html'] = captured['html'].replace('+3.5', value)
+                    captured['text'] = captured['text'].replace('+3.5', value)
+                code, result = self.run_cli('--market', 'spread')
+                self.assertEqual(code, 1)
+                self.assertIn(message, result['error'])
+                self.assertFalse(self.archive.exists())
+                # Restore the base HTML before building another variant.
+                event = test_scraper.EventTests()
+                captured['html'] = event.fixture(event.start())
 
     def test_capture_failure_is_isolated(self):
         failed = MagicMock(source='broken')

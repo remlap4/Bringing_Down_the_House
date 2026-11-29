@@ -5,6 +5,7 @@ certifies an observation for cross-book analysis. See config/moneyline-v1.md.
 """
 import argparse
 from datetime import datetime, timedelta
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
@@ -51,6 +52,12 @@ def url(value, path):
             and parsed.username is None and parsed.password is None, f'{path}: expected public HTTP(S) URL')
 
 
+def signed_spread(value):
+    require(isinstance(value, str) and re.fullmatch(r'[+\-−][0-9]+(?:\.[0-9]+)?', value),
+            'Spread line requires a signed decimal')
+    return Decimal(value.replace('−', '-'))
+
+
 def validate_observation(record):
     fields(record, 'schema_version observation_id run_id source bookmaker source_url observed_at_utc source_updated_at_utc event market selections provenance verification', 'observation')
     require(type(record['schema_version']) is int and record['schema_version'] == 1, 'unsupported schema_version')
@@ -87,7 +94,16 @@ def validate_observation(record):
 
     market = record['market']
     fields(market, 'type period line overtime_included settlement_rule_id rule_status source_label', 'market')
-    require(market['type'] == 'moneyline' and market['line'] is None, 'v1 supports unhandicapped moneyline only')
+    if market['type'] == 'spread':
+        # The two original line strings are indexed by participant, like outcomes.
+        lines = market['line']
+        require(market['period'] == 'full_game' and isinstance(lines, list) and len(lines) == 2,
+                'Spread requires two full-game lines')
+        first, second = map(signed_spread, lines)
+        require(first == second.copy_negate(), 'Spread lines must be exact opposites')
+    else:
+        require(market['type'] == 'moneyline' and market['line'] is None,
+                'Expected an unhandicapped moneyline or full-game spread')
     require(isinstance(market['period'], str) and market['period'] in ('full_game', 'unknown'), 'v1 supports full-game or unresolved period only')
     require(market['overtime_included'] is None or type(market['overtime_included']) is bool, 'invalid overtime flag')
     require(isinstance(market['rule_status'], str) and market['rule_status'] in ('unverified', 'reviewed'), 'invalid rule_status')

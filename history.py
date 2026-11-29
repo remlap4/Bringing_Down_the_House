@@ -14,7 +14,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlparse
 
 from moneyline_contract import fields, require, string, timestamp, validate_observation
-from scraper import parse_html
+from scraper import parse_html, pregame_records
 from verify_snapshot import verify_records
 
 
@@ -45,6 +45,16 @@ MIGRATIONS = (
         """CREATE VIEW analysis_observations AS
            SELECT * FROM observations WHERE rule_status = 'reviewed'
            AND observation_id NOT IN (SELECT supersedes_observation_id FROM observation_supersessions)""",
+    ),
+    (
+        "DROP VIEW observation_supersessions",
+        """CREATE VIEW observation_supersessions AS
+           SELECT new.observation_id, old.observation_id AS supersedes_observation_id
+           FROM imports AS batch
+           JOIN observations AS new ON new.batch_id = batch.batch_id
+           JOIN observations AS old ON old.batch_id = batch.supersedes_batch_id
+               AND old.source_event_id = new.source_event_id
+               AND json_extract(old.payload, '$.market.type') = json_extract(new.payload, '$.market.type')""",
     ),
 )
 
@@ -125,6 +135,9 @@ def normalize(record, run_id, parser_version, captured, started, verification, e
         },
         'verification': {'price_check': 'passed', 'method': verification},
     }
+    if record['market'] == 'spread':
+        observation['market'].update(type='spread', period='full_game', source_label='Spread',
+                                     line=[side['line'] for side in record['selections']])
     observation['observation_id'] = observation_id(observation)
     return validate_observation(observation)
 
@@ -141,7 +154,7 @@ def archive_snapshot(snapshot, archive, device, evidence_path, supersedes=None):
     return archive_draftkings(snapshot, archive, device, evidence_path, supersedes).manifest
 
 
-def archive_draftkings(snapshot, archive, device, evidence_path, supersedes=None):
+def archive_draftkings(snapshot, archive, device, evidence_path, supersedes=None, *, market='moneyline'):
     string(device, 'device label')
     metadata = json.loads((snapshot / 'metadata.json').read_text(encoding='utf-8'))
     require(isinstance(metadata, dict), 'Expected snapshot metadata object')
@@ -158,11 +171,18 @@ def archive_draftkings(snapshot, archive, device, evidence_path, supersedes=None
     captured = timestamp(metadata.get('captured_at_utc'), 'snapshot capture time').isoformat()
     started = timestamp(metadata.get('capture_started_at_utc'), 'snapshot capture start').isoformat()
     # Reparse raw evidence and independently verify prices without touching derived files.
-    parsed = parse_html(html, metadata)
+    parsed = parse_html(html, metadata, market=market)
+    if market == 'spread':
+        require(not parsed['issues'], '; '.join(parsed['issues']))
+        parsed['records'] = pregame_records(parsed['records'])
     verified = verify_records(parsed['records'], (snapshot / 'visible.txt').read_text(encoding='utf-8'))
     parser_version = f"draftkings-{parsed['parser_version']}"
+    method = verified['method']
+    if market == 'spread':
+        parser_version += '-spread'
+        method = 'DraftKings event-bound rendered spread lines and prices'
     run_id = identifier('draftkings', digest, captured)
-    records = [normalize(record, run_id, parser_version, captured, started, verified['method'],
+    records = [normalize(record, run_id, parser_version, captured, started, method,
                          evidence_path) for record in parsed['records']]
     return publish_verified_batch(
         archive, device, records, parsed['pregame_eligible_count'], parsed['issues'],
@@ -389,7 +409,7 @@ def export_csv(database, output):
         writer.writerow(('batch_id', 'observation_id', 'observed_at_utc', 'source', 'bookmaker',
                          'source_event_id', 'scheduled_start_utc', 'event_status', 'market_type',
                          'rule_status', 'participant_index', 'participant', 'odds_text',
-                         'odds_format', 'decimal_odds', 'selection_status'))
+                         'odds_format', 'decimal_odds', 'selection_status', 'spread_line'))
         for batch_id, payload in rows:
             record = json.loads(payload)
             event = record['event']
@@ -401,7 +421,8 @@ def export_csv(database, output):
                                  event['scheduled_start_utc'], event['status'], market['type'],
                                  market['rule_status'], index, event['participants'][index]['source_name'],
                                  selection['odds_text'], selection['odds_format'],
-                                 selection['decimal_odds'], selection['status']))
+                                 selection['decimal_odds'], selection['status'],
+                                 market['line'][index] if market['type'] == 'spread' else None))
 
 
 def main():

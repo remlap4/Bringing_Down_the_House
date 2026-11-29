@@ -112,12 +112,13 @@ def decimal_odds(text):
     return 1 + (odds / 100 if odds > 0 else 100 / abs(odds))
 
 
-def parse_html(html, metadata):
+def parse_html(html, metadata, *, market='moneyline'):
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, 'html.parser')
     heading = soup.find('h1')
     if not heading or 'NBA' not in heading.get_text():
         raise ValueError('NBA heading missing: wrong page, access challenge or incomplete capture.')
+    market_code, label = ('0HC', 'Spread') if market == 'spread' else ('0ML', 'Moneyline')
     cards = soup.select('[data-testid="market-template"]')
     records, issues, seen = [], [], {}
     for card in cards:
@@ -135,15 +136,15 @@ def parse_html(html, metadata):
             continue
         event_id = match.group(1)
         teams, details = event_details(card, links, event_id, metadata)
-        buttons = card.select('button[data-testid*="-0ML"]')
+        buttons = card.select(f'button[data-testid*="-{market_code}"]')
         if not buttons:
             continue  # Other market templates on the same page.
         header = card.find_parent(class_='cb-static-parlay__wrapper')
         labels = [x.get_text(' ', strip=True) for x in header.select('[data-testid="static-parlay-header-title"] [data-testid="market-label"]')] if header else []
-        if 'Moneyline' not in labels or len(buttons) != 2 or len(set(teams)) != 2 or not all(teams):
-            issues.append(f'{event_id}: moneyline header, teams or two selections missing')
+        if label not in labels or len(buttons) != 2 or len(set(teams)) != 2 or not all(teams):
+            issues.append(f'{event_id}: {market} header, teams or two selections missing')
             continue
-        if any(not re.match(rf'component-builder-market-button-{event_id}-0ML', b.get('data-testid', '')) for b in buttons):
+        if any(not re.match(rf'component-builder-market-button-{event_id}-{market_code}', b.get('data-testid', '')) for b in buttons):
             issues.append(f'{event_id}: button belongs to a different event')
             continue
         selections = []
@@ -160,11 +161,14 @@ def parse_html(html, metadata):
             selections.append({'team': team, 'odds_text': raw, 'decimal_odds': decimal,
                                'status': 'unavailable' if unavailable else 'available',
                                'selection_id': button.get('data-testid')})
+            if market == 'spread':
+                points = button.select_one('[data-testid="button-points-market-board"]')
+                selections[-1]['line'] = points.get_text(strip=True) if points else None
         if len(selections) != 2:
             continue
         record = {'sportsbook': 'draftkings', 'league': 'NBA', 'event_id': event_id,
                   'event_url': urljoin(metadata['final_url'], href), 'teams_in_display_order': teams,
-                  'market': 'moneyline', 'period': 'game_lines_unverified_settlement',
+                  'market': market, 'period': 'game_lines_unverified_settlement',
                   **details, 'source_updated_at': None,
                   'captured_at_utc': metadata['captured_at_utc'],
                   'source_url': metadata['final_url'], 'html_sha256': metadata.get('html_sha256'),
@@ -178,7 +182,7 @@ def parse_html(html, metadata):
         seen[event_id] = record
     records = [r for r in seen.values() if r is not None]
     if not records:
-        raise ValueError('No validated NBA moneyline cards. Capture needs rendering or layout has changed. ' + '; '.join(issues[:3]))
+        raise ValueError(f'No validated NBA {market} cards. Capture needs rendering or layout has changed. ' + '; '.join(issues[:3]))
     return {'records': records, 'issues': issues, 'event_count': len(records),
             'parser_version': 2, 'scope': 'observed HTML status and displayed schedule; settlement not verified',
             'status_counts': {s: sum(r['event_status'] == s for r in records)
@@ -226,7 +230,9 @@ def capture_snapshot(args, folder):
                 # Still wait for odds before freezing the page evidence.
                 if response is None or response.status < 400:
                     try:
-                        page.locator('button[data-testid*="-0ML"]').first.wait_for(state='attached', timeout=30000)
+                        market_code = '0HC' if getattr(args, 'market', None) == 'spread' else '0ML'
+                        page.locator(f'button[data-testid*="-{market_code}"]').first.wait_for(
+                            state='attached', timeout=30000)
                     except PlaywrightTimeout:
                         pass  # Save the failure HTML too, then let validation report it.
                 # Freeze DOM and rendered text together to avoid odds ticking between reads.

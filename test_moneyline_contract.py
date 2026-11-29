@@ -80,7 +80,7 @@ class MoneylineContractTests(unittest.TestCase):
         self.record['selections'][0]['status'] = 'unavailable'
         with self.assertRaises(ContractError): validate_observation(self.record)
 
-    def test_spreads_and_partial_periods_cannot_enter_contract(self):
+    def test_incomplete_markets_and_partial_periods_cannot_enter_contract(self):
         for key, value in (('line', -4.5), ('type', 'spread'), ('period', 'first_half')):
             with self.subTest(key=key):
                 record = deepcopy(self.record)

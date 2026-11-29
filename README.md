@@ -2,8 +2,7 @@
 
 A Python research project exploring how sportsbook prices differ, how they change
 over time, and whether those differences reveal potential market inefficiencies.
-The focus is NBA basketball, starting with pregame moneylines before expanding to
-spreads, totals, and player props.
+The focus is NBA basketball, with pregame moneyline and main spread collection.
 
 ## Approach
 
@@ -37,6 +36,12 @@ rendered text, archive the observations, and import them into SQLite. The comman
 reports the outcome and any issues for the selected source. Add
 `--source pinnacle` for full-game pregame NBA moneylines from Pinnacle. The
 adapter was verified offline against two saved public captures.
+
+Add `--market spread` to collect main full-game pregame NBA spreads from either
+source. Each archived spread preserves the signed line and price for each team.
+The matcher verifies exact lines by team. Spread settlement rules are unverified,
+and spread EV is outside the current analysis scope. See
+[spread collection and offline replay](INSTRUCTIONS.md#collect-nba-spreads).
 
 Run `python run.py moneyline --sport nba --csv data/reports/moneyline.csv`
 after [setup](INSTRUCTIONS.md) to collect both sources, archive and import each

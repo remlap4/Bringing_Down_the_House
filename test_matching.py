@@ -61,6 +61,21 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(result['settlement_compatibility'], 'unknown')
         self.assertFalse(result['comparable'])
 
+    def test_spread_identity_follows_the_team_and_preserves_settlement_gate(self):
+        self.dk['market'].update(type='spread', period='full_game', line=['-4.5', '+4.5'])
+        self.pin['market'].update(type='spread', line=['+4.50', '−4.50'])
+        result = self.inspect(bindings=[binding(self.dk), binding(self.pin)])
+        self.assertEqual(result['quotes'][0]['spread_lines_by_team'], {'LAC': '-4.5', 'LAL': '+4.5'})
+        self.assertNotIn('different_spread_lines', result['reasons'])
+        self.assertIn('unsupported_market_rule_review', result['reasons'])
+        self.assertFalse(result['comparable'])
+        for lines in (['-4.5', '+4.5'], ['+5', '-5']):
+            with self.subTest(lines=lines):
+                self.pin['market']['line'] = lines
+                self.assertIn('different_spread_lines', self.inspect()['reasons'])
+        self.pin['market'].update(type='moneyline', line=None)
+        self.assertIn('different_market_types', self.inspect()['reasons'])
+
     def test_treats_near_names_as_unknown_and_la_franchises_as_distinct(self):
         self.pin['event']['participants'][0]['source_name'] = 'Los Angeles Laker'
         self.assertIn('unknown_or_duplicate_team', self.inspect()['reasons'])

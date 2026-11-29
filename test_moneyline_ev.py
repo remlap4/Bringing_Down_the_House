@@ -57,6 +57,14 @@ class MoneylineEVTests(unittest.TestCase):
         self.assertAlmostEqual(result['estimates'][1]['ev'], -0.10)
         self.assertEqual(self.run_pair(min_ev=0.06)['signals'], [])
 
+    def test_spreads_do_not_displace_moneylines_from_the_same_capture(self):
+        spread = deepcopy(self.reference)
+        spread['observation_id'] = 'spread'
+        spread['market'].update(type='spread', period='full_game', line=['-3.5', '+3.5'])
+        self.assertEqual(self.run_pair(spread), self.run_pair())
+        result = self.run_pair(records=[spread, self.candidate])
+        self.assert_rejected(result, 'missing_reference')
+
     def test_asymmetric_reference_aligns_reordered_outcomes(self):
         prices(self.reference, 1.5, 2.5)
         self.reference['selections'].reverse()

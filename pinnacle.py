@@ -21,7 +21,7 @@ DAY = re.compile(r'(TODAY|TOMORROW)(?:\s*\(([0-9]+)\))?', re.IGNORECASE)
 COLUMNS = ['HANDICAP', 'MONEY LINE', 'OVER', 'UNDER']
 
 
-def visible_board(text):
+def visible_board(text, *, market='moneyline'):
     """Read the board as displayed, using its column order rather than HTML selectors."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     require(lines.count('NBA Odds') == 1 and lines.count('Decimal Odds') == 1,
@@ -51,12 +51,13 @@ def visible_board(text):
                 break
             row = lines[index:index + 14]
             require(len(row) == 14 and re.fullmatch(r'\d{2}:\d{2}', row[2])
-                    and all(re.fullmatch(r'[+-][0-9]+(?:\.[0-9]+)?', row[i]) for i in (3, 5))
+                    and all(re.fullmatch(r'[+\-−][0-9]+(?:\.[0-9]+)?', row[i]) for i in (3, 5))
                     and all(re.fullmatch(DECIMAL, row[i]) for i in (4, 6, 7, 8, 10, 12))
                     and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', row[9])
                     and row[9] == row[11] and re.fullmatch(r'\+[0-9]+', row[13]),
                     'Incomplete or unexpected displayed event row')
-            rows.append((tuple(row[:2]), row[2], tuple(row[7:9])))
+            values = ((row[4], row[6]), (row[3], row[5])) if market == 'spread' else (tuple(row[7:9]), None)
+            rows.append((tuple(row[:2]), row[2], *values))
             index += 14
         require(bool(rows) and (count is None or len(rows) == int(count)),
                 'Incomplete rendered event group')
@@ -65,7 +66,7 @@ def visible_board(text):
     return boards
 
 
-def parse_board(html):
+def parse_board(html, *, market='moneyline'):
     soup = BeautifulSoup(html, 'html.parser')
     selected = soup.select('button.selected-yyBykkcyLl')
     require(len(selected) == 1 and selected[0].get('id') in ('all', 'period:0'),
@@ -96,18 +97,30 @@ def parse_board(html):
             require(len(names) == 2 and start is not None, 'Missing teams or start time')
             markets = row.select('[data-test-id="moneyline"]')
             require(len(markets) == 1 and markets[0].parent is row, 'Missing or ambiguous moneyline')
-            buttons = markets[0].select('button')
-            require(len(buttons) == 2, 'Expected exactly two moneyline selections')
-            prices = []
+            column = markets[0]
+            if market == 'spread':
+                # The unnamed Handicap column immediately precedes Money Line.
+                column = column.find_previous_sibling()
+                require(column is not None and not column.has_attr('data-test-id'),
+                        'Missing Pinnacle handicap column')
+            buttons = column.select('button')
+            require(len(buttons) == 2, f'Expected exactly two {market} selections')
+            prices, lines = [], []
             for button in buttons:
                 price = button.select_one('[class^="price-"]')
                 require(price is not None and not button.has_attr('disabled') and
                         button.get('aria-disabled') != 'true',
-                        'Unavailable moneyline selection')
+                        f'Unavailable {market} selection')
                 odds = price.get_text(strip=True)
-                require(re.fullmatch(DECIMAL, odds) is not None, 'Invalid decimal moneyline price')
+                require(re.fullmatch(DECIMAL, odds) is not None, f'Invalid decimal {market} price')
                 prices.append(odds)
-            rows.append((match[1], (names, start.get_text(strip=True), tuple(prices))))
+                if market == 'spread':
+                    label = button.select_one('[class^="label-"]')
+                    require(label is not None and label.get_text(strip=True) == button.get('title'),
+                            'Pinnacle handicap label and title disagree')
+                    lines.append(label.get_text(strip=True))
+            rows.append((match[1], (names, start.get_text(strip=True), tuple(prices),
+                                    tuple(lines) if lines else None)))
         boards.append((day.lower(), rows))
     require(bool(boards), 'No supported Pinnacle pregame table in HTML')
     return boards
@@ -138,7 +151,7 @@ def scheduled_start(local, day, clock):
     return start.isoformat()
 
 
-def archive_pinnacle(snapshot, archive, device, evidence_path):
+def archive_pinnacle(snapshot, archive, device, evidence_path, *, market='moneyline'):
     metadata = json.loads((snapshot / 'metadata.json').read_text(encoding='utf-8'))
     require(isinstance(metadata, dict), 'Expected Pinnacle snapshot metadata object')
     source_url = metadata.get('final_url')
@@ -156,9 +169,10 @@ def archive_pinnacle(snapshot, archive, device, evidence_path):
     observed = timestamp(metadata.get('captured_at_utc'), 'snapshot observation time')
     started = timestamp(metadata.get('started_at_utc'), 'snapshot capture start').isoformat()
     text = (snapshot / 'visible.txt').read_text(encoding='utf-8')
-    boards = parse_board(raw.decode('utf-8'))
-    require([(day, [values for _, values in rows]) for day, rows in boards] == visible_board(text),
-            'Pinnacle HTML and rendered moneyline tables differ')
+    boards = parse_board(raw.decode('utf-8'), market=market)
+    require([(day, [values for _, values in rows]) for day, rows in boards]
+            == visible_board(text, market=market),
+            f'Pinnacle HTML and rendered {market} tables differ')
     local = local_observation_time(text, observed, metadata.get('browser_timezone'))
 
     # Record the published game rules while leaving per-quote applicability
@@ -170,7 +184,7 @@ def archive_pinnacle(snapshot, archive, device, evidence_path):
     records = []
     seen = set()
     for day, rows in boards:
-        for event_id, (names, clock, prices) in rows:
+        for event_id, (names, clock, prices, lines) in rows:
             require(event_id not in seen, f'Duplicate Pinnacle event ID {event_id}')
             seen.add(event_id)
             record = {
@@ -202,6 +216,11 @@ def archive_pinnacle(snapshot, archive, device, evidence_path):
                                'evidence_path': evidence_path},
                 'verification': {'price_check': 'passed', 'method': 'pinnacle_rendered_table_v1'},
             }
+            if market == 'spread':
+                record['market'].update(type='spread', line=list(lines), source_label='Handicap',
+                                        settlement_rule_id=None, overtime_included=None)
+                record['provenance']['parser_version'] += '-spread'
+                record['verification']['method'] = 'pinnacle_rendered_handicap_table_v1'
             record['observation_id'] = observation_id(record)
             records.append(validate_observation(record))
     return publish_verified_batch(archive, device, records, len(records), [])
@@ -209,11 +228,13 @@ def archive_pinnacle(snapshot, archive, device, evidence_path):
 
 class PinnacleAdapter:
     source = 'pinnacle'
-    archive = staticmethod(archive_pinnacle)
-
-    def __init__(self, *, headed, channel):
+    def __init__(self, *, headed, channel, market='moneyline'):
+        self.market = market
         self.headed = headed
         self.channel = channel
+
+    def archive(self, snapshot, archive, device, evidence_path):
+        return archive_pinnacle(snapshot, archive, device, evidence_path, market=self.market)
 
     def capture(self, snapshot):
         from playwright.sync_api import sync_playwright

@@ -1,4 +1,4 @@
-"""Independently check event-bound moneylines against browser-visible text."""
+"""Independently check event-bound board quotes against browser-visible text."""
 import json
 from pathlib import Path
 import re
@@ -31,17 +31,36 @@ def verify_records(records, text):
         if len(matches) != 1:
             raise ValueError(f"{record['event_id']}: expected one visible matchup, found {len(matches)}")
         lines = matches[0].splitlines()
-        prices = [line for line in lines if re.fullmatch(r'[+\-\u2212]\d+|EVEN|EVS', line)]
-        if len(prices) != 6:
-            raise ValueError(f"{record['event_id']}: expected six visible prices, found {len(prices)}")
-        expected = [prices[2], prices[5]]
+        price = r'[+\-−]\d+|EVEN|EVS'
         actual = [s['odds_text'] for s in record['selections']]
-        if expected != actual:
-            raise ValueError(f"{record['event_id']}: visible moneylines {expected} differ from parsed {actual}")
+        if record['market'] == 'spread':
+            # Read the two rendered team rows by column position. A signed
+            # integer handicap can look like an American price on its own.
+            side = r'([+\-−][0-9]+(?:\.[0-9]+)?)\n(' + price + r')\n'
+            total_and_moneyline = rf'\n[0-9]+(?:\.[0-9]+)?\n(?:{price})\n(?:{price})'
+            board = re.fullmatch(
+                side + 'O' + total_and_moneyline + r'\n' + side + 'U' + total_and_moneyline + r'(?:\n.*)?',
+                '\n'.join(line for line in lines if line not in ('Spread', 'Total', 'Moneyline')), re.S)
+            actual_lines = [selection['line'] for selection in record['selections']]
+            if not board or ([board[1], board[3]], [board[2], board[4]]) != (actual_lines, actual):
+                raise ValueError(f"{record['event_id']}: visible spread lines or prices differ from HTML")
+        else:
+            prices = [line for line in lines if re.fullmatch(price, line)]
+            if len(prices) != 6:
+                raise ValueError(f"{record['event_id']}: expected six visible prices, found {len(prices)}")
+            expected = [prices[2], prices[5]]
+            if expected != actual:
+                raise ValueError(f"{record['event_id']}: visible moneylines {expected} differ from parsed {actual}")
         label = record.get('scheduled_start_text')
         if label and label not in lines:
             raise ValueError(f"{record['event_id']}: schedule label not in rendered text")
-        checks.append({'event_id': record['event_id'], 'teams': [a, b], 'moneylines': actual, 'matched': True})
+        check = {'event_id': record['event_id'], 'teams': [a, b], 'matched': True}
+        if record['market'] == 'spread':
+            check['spread_lines'] = actual_lines
+            check['spread_prices'] = actual
+        else:
+            check['moneylines'] = actual
+        checks.append(check)
     return {'validated_events': len(checks), 'validated_selections': len(checks) * 2,
               'method': 'Event-bound rendered text; six-price board order; separate score lines', 'checks': checks}
 

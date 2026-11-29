@@ -49,7 +49,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(summary['observations']['count'], 2)
         self.assertEqual(history.ingest(self.archive, self.root / 'rebuilt.sqlite'), summary)
         with sqlite3.connect(self.database) as connection:
-            self.assertEqual(connection.execute('PRAGMA user_version').fetchone(), (1,))
+            self.assertEqual(connection.execute('PRAGMA user_version').fetchone(), (2,))
             payloads = [json.loads(row[0]) for row in connection.execute(
                 'SELECT payload FROM observations ORDER BY observed_at_utc')]
             self.assertEqual(payloads[0]['selections'], payloads[1]['selections'])
@@ -203,8 +203,8 @@ class HistoryTests(unittest.TestCase):
         first = self.publish()
         parse = history.parse_html
 
-        def next_parser(html, metadata):
-            return {**parse(html, metadata), 'parser_version': 3}
+        def next_parser(html, metadata, **options):
+            return {**parse(html, metadata, **options), 'parser_version': 3}
 
         with patch.object(history, 'parse_html', side_effect=next_parser):
             second = self.publish(supersedes=first)

@@ -104,6 +104,31 @@ archive remains available for retry with `history.py ingest` and the same paths.
 Collection imports each newly published batch individually. Use the offline
 ingest command below to import the rest of an archive.
 
+## Collect NBA spreads
+
+After setup, run either source from the repository root in the project Python
+environment. The default market for `collect` is moneyline.
+
+```sh
+.venv/bin/python run.py collect --sport nba --source pinnacle --market spread
+.venv/bin/python run.py collect --sport nba --source draftkings --market spread
+```
+
+For offline replay, add `--snapshot data/PATH_TO_CAPTURE` and select the source
+that produced the directory. The collector checks HTML against saved rendered
+text and requires two available opposing lines for an event with a resolved
+future start. It reads the main full-game board, with alternate lines and partial
+periods outside scope. Missing prices can reduce coverage, and conflicting or
+unsupported board evidence can fail the source before publication.
+
+Each accepted spread is archived in JSONL and imported to SQLite. The signed
+strings in `market.line` follow the participant indices, and `history.py export`
+includes the corresponding `spread_line` for each selection. Use `matching.py`
+with two observation IDs to inspect exact signed lines by canonical team.
+This allows differing team display order and detects either a changed handicap or
+a sign assigned to the wrong team. Spread settlement review and EV are outside
+the current analysis scope.
+
 ## Collect and report NBA moneylines
 
 After setup, run from the repository root with the project Python environment.
@@ -263,7 +288,7 @@ Treat source text and odds as text when importing into a spreadsheet. Save
 exports, databases, and raw evidence under the Git-ignored `data/` directory.
 Rechecking the original prices requires the original evidence.
 
-### Match archived NBA moneylines
+### Match archived NBA markets
 
 After ingesting, find two observation IDs in the `history.py export` CSV and run:
 

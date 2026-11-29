@@ -77,6 +77,27 @@ class PinnacleTests(unittest.TestCase):
         history.check_archive(self.archive)
         self.assertTrue(self.database.is_file())
 
+    def test_spread_replay_preserves_handicap_outcomes(self):
+        self.save()
+        code, report = self.cli('--snapshot', str(self.snapshot), '--market', 'spread')
+        self.assertEqual((code, report['verified_pregame']), (0, 1))
+        _, _, (record,) = history.load_batch(self.archive, Path(report['manifest']))
+        self.assertEqual(record['market']['line'], ['-4.0', '+4.0'])
+        self.assertEqual([(side['participant_index'], side['odds_text']) for side in record['selections']],
+                         [(0, '1.909'), (1, '1.980')])
+        self.assertEqual(record['market']['rule_status'], 'unverified')
+        self.assertIsNone(record['market']['settlement_rule_id'])
+
+    def test_spread_rejects_reversed_or_mismatched_rendered_lines(self):
+        for first, second in [('+4.0', '-4.0'), ('-4.5', '+4.0')]:
+            with self.subTest(first=first, second=second):
+                self.save(text=self.text.replace('-4.0', 'FIRST').replace(
+                    '+4.0', second).replace('FIRST', first))
+                code, report = self.cli('--snapshot', str(self.snapshot), '--market', 'spread')
+                self.assertEqual(code, 1)
+                self.assertIn('spread tables differ', report['error'])
+                self.assertFalse(self.archive.exists())
+
     def test_browser_path_with_mocked_capture(self):
         page = MagicMock(url=URL + '#all')
         page.goto.return_value.status = 200

@@ -36,6 +36,8 @@ def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_
     visible = []
     listings = defaultdict(list)
     for record in records:
+        if record['market']['type'] != 'moneyline':
+            continue
         observed = timestamp(record['observed_at_utc'], 'observation time')
         if observed <= as_of:
             visible.append(record)

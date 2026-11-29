@@ -29,15 +29,16 @@ class Adapter(Protocol):
 class DraftKingsAdapter:
     source = 'draftkings'
 
-    def __init__(self, *, headed, channel, via_home):
+    def __init__(self, *, headed, channel, via_home, market='moneyline'):
+        self.market = market
         self.options = argparse.Namespace(method='browser', headed=headed,
-                                          channel=channel, via_home=via_home)
+                                          channel=channel, via_home=via_home, market=market)
 
     def capture(self, snapshot):
         capture_snapshot(self.options, snapshot)
 
     def archive(self, snapshot, archive, device, evidence_path):
-        return archive_draftkings(snapshot, archive, device, evidence_path)
+        return archive_draftkings(snapshot, archive, device, evidence_path, market=self.market)
 
 
 def collect(adapters, root, archive, database, device, *, saved_snapshot=None):
@@ -71,7 +72,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     collect_command = commands.add_parser('collect')
     collect_command.add_argument('--source', choices=['draftkings', 'pinnacle'], default='draftkings')
-    collect_command.add_argument('--snapshot', type=Path, help='Replay a saved Pinnacle capture offline')
+    collect_command.add_argument('--market', choices=['moneyline', 'spread'], default='moneyline')
+    collect_command.add_argument('--snapshot', type=Path, help='Replay a saved source capture offline')
     moneyline_command = commands.add_parser('moneyline', help='Collect both sources and write an audit CSV')
     moneyline_command.add_argument('--csv', type=Path, required=True, help='Path for a new report CSV')
     moneyline_command.add_argument('--reviews', type=Path, help='JSON with reviewed event mappings and rule bindings')
@@ -108,15 +110,15 @@ def main(argv=None):
             print(f'Moneyline report error: {exc}', file=sys.stderr)
             return 1
     snapshot = args.snapshot.resolve() if args.snapshot else None
-    if snapshot and (args.source != 'pinnacle' or not snapshot.is_relative_to(root)):
-        command.error('--snapshot requires a Pinnacle capture directory under the repository root')
+    if snapshot and not snapshot.is_relative_to(root):
+        command.error('--snapshot requires a capture directory under the repository root')
     if args.source == 'pinnacle':
         if args.via_home:
             command.error('--via-home is only supported for DraftKings')
-        adapter = PinnacleAdapter(headed=not args.headless, channel=args.channel)
+        adapter = PinnacleAdapter(headed=not args.headless, channel=args.channel, market=args.market)
     else:
         adapter = DraftKingsAdapter(headed=not args.headless, channel=args.channel,
-                                    via_home=args.via_home)
+                                    via_home=args.via_home, market=args.market)
     report = collect([adapter], root, args.archive.resolve(), args.database.resolve(), args.device,
                      saved_snapshot=snapshot)
     print(json.dumps(report, indent=2))

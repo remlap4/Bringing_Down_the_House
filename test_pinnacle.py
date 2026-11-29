@@ -119,3 +119,16 @@ class PinnacleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ContractError, message):
                     archive_pinnacle(self.snapshot, self.archive, 'test', 'snapshot/page.html')
                 self.assertFalse(self.archive.exists())
+
+    def test_date_group_without_count_is_verified_independently(self):
+        self.save(html=self.html.replace('Today (1)', 'Today'),
+                  text=self.text.replace('Today\n(1)', 'Today').replace('TODAY\n(1)', 'TODAY'))
+        batch = archive_pinnacle(self.snapshot, self.archive, 'test', 'snapshot/page.html')
+        self.assertEqual(batch.verified_pregame, 1)
+
+    def test_missing_count_does_not_hide_an_incomplete_row(self):
+        self.save(html=self.html.replace('Today (1)', 'Today'),
+                  text=self.text.replace('(1)\n', '').replace('2.480\n', ''))
+        with self.assertRaisesRegex(ContractError, 'Incomplete'):
+            archive_pinnacle(self.snapshot, self.archive, 'test', 'snapshot/page.html')
+        self.assertFalse(self.archive.exists())

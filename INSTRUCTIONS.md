@@ -395,3 +395,20 @@ SQLite's `observations` table retains legacy quotes with unresolved rules. The
 `analysis_observations` view excludes quotes with unverified rules and linked
 superseded observations. Further checks for event identity, rule applicability,
 cross-book compatibility, and freshness are required for analysis.
+
+### Repeated capture check
+
+A macOS pilot on November 28, 2026 completed three paired NBA captures after
+fixing two layout/loading issues. Pinnacle date headings may omit event counts;
+the parser still requires complete rows and agreement with rendered text.
+DraftKings client-side navigation now waits for price elements even when no
+new document response is returned.
+
+Each pair contained 10 Pinnacle and 14 DraftKings pregame markets, with 10 event
+matches. The four unmatched DraftKings listings were later games outside the
+captured reference slate. Capture durations were 2.9–5.9 seconds and observation
+skew was 3.2–4.1 seconds. Offline replay reproduced all 144 selection prices.
+This short pilot does not establish multi-day reliability or sportsbook update
+latency. Settlement eligibility remains unresolved, so comparisons stay
+suppressed. A third source is deferred until core collection and rule review
+are stable.

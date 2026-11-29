@@ -13,11 +13,11 @@ from moneyline_contract import require, timestamp, url, validate_observation
 from source_probe import capture_page
 
 URL = 'https://www.pinnacle.com/en/basketball/nba/matchups/'
-PARSER_VERSION = 'pinnacle-1'
+PARSER_VERSION = 'pinnacle-2'
 EVENT_LINK = re.compile(r'/en/basketball/nba/[^/]+/([0-9]+)/')
 DECIMAL = r'[0-9]+\.[0-9]+'
 CLOCK = re.compile(r'(\d{2}:\d{2}:\d{2}) \(GMT ([+-]\d{2}:\d{2})\)')
-DAY = re.compile(r'(TODAY|TOMORROW)\s*\(([0-9]+)\)', re.IGNORECASE)
+DAY = re.compile(r'(TODAY|TOMORROW)(?:\s*\(([0-9]+)\))?', re.IGNORECASE)
 COLUMNS = ['HANDICAP', 'MONEY LINE', 'OVER', 'UNDER']
 
 
@@ -30,14 +30,25 @@ def visible_board(text):
     boards = []
     index = 0
     while index < len(lines):
-        header = DAY.fullmatch(' '.join(lines[index:index + 2]))
-        if not header or lines[index + 2:index + 6] != COLUMNS:
+        header = DAY.fullmatch(lines[index])
+        if not header:
             index += 1
             continue
         day, count = header.groups()
-        index += 6
+        index += 1
+        if count is None and index < len(lines) and re.fullmatch(r'\([0-9]+\)', lines[index]):
+            count = lines[index][1:-1]
+            index += 1
+        require(lines[index:index + 4] == COLUMNS, 'Unexpected rendered table columns')
+        index += 4
         rows = []
-        for _ in range(int(count)):
+        # New boards omit the count. Consume complete rows until the next
+        # supported date heading or the known board footer, never guess a row.
+        while index < len(lines):
+            if count is not None and len(rows) == int(count):
+                break
+            if count is None and (DAY.fullmatch(lines[index]) or lines[index] == 'NBA betting'):
+                break
             row = lines[index:index + 14]
             require(len(row) == 14 and re.fullmatch(r'\d{2}:\d{2}', row[2])
                     and all(re.fullmatch(r'[+-][0-9]+(?:\.[0-9]+)?', row[i]) for i in (3, 5))
@@ -47,6 +58,8 @@ def visible_board(text):
                     'Incomplete or unexpected displayed event row')
             rows.append((tuple(row[:2]), row[2], tuple(row[7:9])))
             index += 14
+        require(bool(rows) and (count is None or len(rows) == int(count)),
+                'Incomplete rendered event group')
         boards.append((day.lower(), rows))
     require(bool(boards), 'No supported rendered pregame moneyline table')
     return boards
@@ -66,9 +79,9 @@ def parse_board(html):
         day, count = header.groups()
         rows = []
         # The first sibling contains column labels. Each remaining sibling
-        # must account for one event reported by the date-group counter.
+        # must contain one complete event; validate the counter when supplied.
         siblings = group.find_next_siblings()
-        require(len(siblings) == int(count) + 1 and
+        require(len(siblings) >= 2 and (count is None or len(siblings) == int(count) + 1) and
                 siblings[0].get_text(' ', strip=True).upper().split() ==
                 'HANDICAP MONEY LINE OVER UNDER'.split(), 'Unexpected Pinnacle table layout')
         for row in siblings[1:]:

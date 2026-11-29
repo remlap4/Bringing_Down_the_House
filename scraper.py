@@ -222,7 +222,9 @@ def capture_snapshot(args, folder):
                         response = navigation.value
                 else:
                     response = page.goto(URL, wait_until='domcontentloaded', timeout=45000)
-                if response is not None and response.status < 400:
+                # Client-side navigation can succeed without an HTTP response.
+                # Still wait for odds before freezing the page evidence.
+                if response is None or response.status < 400:
                     try:
                         page.locator('button[data-testid*="-0ML"]').first.wait_for(state='attached', timeout=30000)
                     except PlaywrightTimeout:

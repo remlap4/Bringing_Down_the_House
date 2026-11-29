@@ -133,6 +133,14 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue(Path(result['manifest']).is_file())
         self.assertEqual(history.ingest(self.archive, self.database)['imports']['count'], 1)
 
+    def test_same_document_navigation_still_waits_for_prices(self):
+        self.page.expect_navigation.return_value.__enter__.return_value.value = None
+        code, report = self.run_cli('--via-home')
+        self.assertEqual(code, 0)
+        self.assertEqual(report['verified_pregame'], 1)
+        self.page.locator.return_value.first.wait_for.assert_called_once_with(
+            state='attached', timeout=30000)
+
 
 if __name__ == '__main__':
     unittest.main()

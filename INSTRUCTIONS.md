@@ -215,6 +215,67 @@ with zero qualifying outcomes. A source failure returns status 1 with an
 audit CSV that records the failure and any successful collection. Report
 validation or write errors also return status 1 and print a diagnostic.
 
+## Capture NBA box scores and grade archived quotes
+
+After setup, use the official NBA game ID (ten digits including leading zeros).
+The collector reads the NBA's free public box-score JSON at
+`https://cdn.nba.com/static/json/liveData/boxscore/boxscore_<GAME_ID>.json`.
+Each invocation requests one game. Find the ID on the NBA game page. The
+collector does not discover the slate or poll for changes.
+
+```sh
+.venv/bin/python results.py capture GAME_ID
+.venv/bin/python results.py grade GAME_ID OBSERVATION_ID
+```
+
+Replace `OBSERVATION_ID` with the ID of a current quote in the history export.
+The grade command reads the local history database offline. Use `--database`
+on the grade command to select another database. For offline capture, supply the
+saved response and its original UTC capture time. This example uses a synthetic
+box score and a separate store.
+
+```sh
+.venv/bin/python results.py --store data/example-results capture 0022600001 \
+  --input tests/fixtures/nba-boxscore.json --observed-at 2026-11-18T04:00:00Z
+```
+
+The default store is `data/local/results/`. Use the same `--store` before
+either subcommand when overriding it. Raw JSON is saved by SHA-256. Game
+revisions record the source URL and game ID, UTC observation time, source status,
+parser version, scores, raw response digest, and the prior revision's digest.
+Capture again with a newer observation time to preserve any correction.
+Grading defaults to the latest revision, including withdrawals of a previous
+final. Pass `grade ... --revision N` to reproduce a grade for a specific
+capture. Keep generated results under the ignored `data/` directory.
+
+Results match quotes by NBA team pair and exact UTC scheduled start, including
+explicit home/away roles when available. When a start changes, supply
+`grade ... --reviews data/matching-reviews.json` with the reviewed event
+mapping described above. Include the NBA game ID with source `nba` as well
+as the sportsbook event ID. Missing or conflicting identity leaves both
+selections pending.
+
+The versioned research policy grades verified, available pregame full-game
+quotes using the final score including overtime. Quotes with an unknown period
+(including legacy DraftKings moneyline observations) or an explicit
+regulation-only flag remain pending. The higher score wins a moneyline,
+spreads apply the selected team's signed handicap to its score, and totals
+compare the combined score with the line. Equality on a spread or total is a
+push. An explicit NBA cancellation voids the matched market under this policy.
+A postponement, suspension, missing score, or unrecognized final status stays
+pending. The policy uses the eventual final for a reviewed reschedule and does
+not model bookmaker-specific time windows, refunds, or interrupted-game rules.
+
+Grading integer lines records observed pushes. It does not estimate their
+probability. Two-way de-vigging supplies probabilities conditional on no push
+for pushable lines and cannot identify unconditional win or loss probabilities
+on its own. Unconditional expected return per unit is
+`P(win) × (decimal odds − 1) − P(loss)`. Integer-line EV remains disabled
+until a push probability treatment is implemented and verified. Score capture
+and grading leave live comparison eligibility unchanged. The box-score parser
+is checked with synthetic fixtures and mocked HTTP. Live feed availability and
+status coverage can vary.
+
 ## Standalone snapshot results
 
 - `quotes.jsonl`: validated two-selection moneyline cards, including live and unknown-status events. Team names exclude scoreboard text; scores are in `scores_in_display_order`.

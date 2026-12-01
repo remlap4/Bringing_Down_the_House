@@ -34,6 +34,12 @@ settlement rules differ, and spread/total applicability remains unreviewed.
 These pairs produce rejection reports rather than EV signals. Enabling live
 signals requires evidence-backed, market-specific rule review and quote binding.
 
+The results command captures official NBA public box scores by game ID or replays
+saved JSON. Local score revisions preserve source evidence and allow offline
+grading of archived moneylines, spreads, and totals. The full-game research
+policy includes overtime, records pushes and cancellations, and leaves
+unresolved games pending. See the results workflow in the setup instructions.
+
 This is a research system; it does not place bets. Source layouts and access can
 change. Recorded prices do not guarantee current availability, and estimated
 probabilities are not established true probabilities or proof of profitability.

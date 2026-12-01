@@ -68,7 +68,10 @@ class DerivativeEVTests(unittest.TestCase):
             records = self.pair(market)
             for record in records:
                 record['market']['line'] = ['+3', '-3'] if market == 'spread' else '220'
-            self.assertIn('unsupported_non_half_point_line', self.evaluate(records)['reasons'])
+            result = self.evaluate(records)
+            self.assertIn('unsupported_non_half_point_line', result['reasons'])
+            self.assertEqual(result['estimates'], [])
+            self.assertEqual(result['signals'], [])
 
     def test_stale_suspended_and_future_quotes(self):
         for market in ('spread', 'total'):

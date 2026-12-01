@@ -1,0 +1,10 @@
+{
+  "game": {
+    "gameId": "0022600001",
+    "gameTimeUTC": "2026-11-18T00:00:00Z",
+    "gameStatus": 3,
+    "gameStatusText": "Final/OT",
+    "awayTeam": {"teamTricode": "LAL", "score": 110},
+    "homeTeam": {"teamTricode": "LAC", "score": 113}
+  }
+}

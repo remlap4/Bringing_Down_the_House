@@ -138,6 +138,12 @@ def normalize(record, run_id, parser_version, captured, started, verification, e
     if record['market'] == 'spread':
         observation['market'].update(type='spread', period='full_game', source_label='Spread',
                                      line=[side['line'] for side in record['selections']])
+    if record['market'] == 'total':
+        lines = [side['line'] for side in record['selections']]
+        require(lines[0] == lines[1], 'Total selections must share one line')
+        observation['market'].update(type='total', period='full_game', source_label='Total', line=lines[0])
+        for side, raw in zip(observation['selections'], record['selections']):
+            side.update(participant_index=None, outcome=raw['outcome'])
     observation['observation_id'] = observation_id(observation)
     return validate_observation(observation)
 
@@ -172,15 +178,15 @@ def archive_draftkings(snapshot, archive, device, evidence_path, supersedes=None
     started = timestamp(metadata.get('capture_started_at_utc'), 'snapshot capture start').isoformat()
     # Reparse raw evidence and independently verify prices without touching derived files.
     parsed = parse_html(html, metadata, market=market)
-    if market == 'spread':
+    if market in ('spread', 'total'):
         require(not parsed['issues'], '; '.join(parsed['issues']))
         parsed['records'] = pregame_records(parsed['records'])
     verified = verify_records(parsed['records'], (snapshot / 'visible.txt').read_text(encoding='utf-8'))
     parser_version = f"draftkings-{parsed['parser_version']}"
     method = verified['method']
-    if market == 'spread':
-        parser_version += '-spread'
-        method = 'DraftKings event-bound rendered spread lines and prices'
+    if market in ('spread', 'total'):
+        parser_version += '-' + market
+        method = f'DraftKings event-bound rendered {market} lines and prices'
     run_id = identifier('draftkings', digest, captured)
     records = [normalize(record, run_id, parser_version, captured, started, method,
                          evidence_path) for record in parsed['records']]
@@ -409,20 +415,22 @@ def export_csv(database, output):
         writer.writerow(('batch_id', 'observation_id', 'observed_at_utc', 'source', 'bookmaker',
                          'source_event_id', 'scheduled_start_utc', 'event_status', 'market_type',
                          'rule_status', 'participant_index', 'participant', 'odds_text',
-                         'odds_format', 'decimal_odds', 'selection_status', 'spread_line'))
+                         'odds_format', 'decimal_odds', 'selection_status', 'spread_line', 'total_line', 'outcome'))
         for batch_id, payload in rows:
             record = json.loads(payload)
             event = record['event']
             market = record['market']
-            for selection in sorted(record['selections'], key=lambda item: item['participant_index']):
+            for selection in sorted(record['selections'], key=lambda item: item['outcome'] if market['type'] == 'total' else item['participant_index']):
                 index = selection['participant_index']
                 writer.writerow((batch_id, record['observation_id'], record['observed_at_utc'],
                                  record['source'], record['bookmaker'], event['source_event_id'],
                                  event['scheduled_start_utc'], event['status'], market['type'],
-                                 market['rule_status'], index, event['participants'][index]['source_name'],
+                                 market['rule_status'], index,
+                                 event['participants'][index]['source_name'] if index is not None else None,
                                  selection['odds_text'], selection['odds_format'],
                                  selection['decimal_odds'], selection['status'],
-                                 market['line'][index] if market['type'] == 'spread' else None))
+                                 market['line'][index] if market['type'] == 'spread' else None,
+                                 market['line'] if market['type'] == 'total' else None, selection.get('outcome')))
 
 
 def main():

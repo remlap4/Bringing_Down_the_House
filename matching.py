@@ -9,7 +9,7 @@ import re
 import sqlite3
 
 from history import encode, identifier, sha
-from moneyline_contract import fields, require, signed_spread, string, timestamp, validate_observation
+from moneyline_contract import fields, require, signed_spread, total_line, string, timestamp, validate_observation
 
 CONFIG = Path(__file__).resolve().parent / 'config'
 
@@ -136,8 +136,9 @@ class SettlementRules:
             self.bindings[observation_id] = binding
 
     def bind(self, record):
-        # The shipped rule registry has only been reviewed for moneylines.
-        if record['market']['type'] != 'moneyline':
+        # Market applicability is explicit; moneyline reviews cannot authorize derivatives.
+        if not any(record['market']['type'] in p.get('markets', ['moneyline'])
+                   for p in self.profiles.values()):
             return None, 'unsupported_market_rule_review'
         # Bind the full archived payload. An ID alone does not cover all quote fields.
         binding = self.bindings.get(record['observation_id'])
@@ -148,7 +149,8 @@ class SettlementRules:
         rule_id = binding['rule_id']
         profile = self.profiles[rule_id]
         market = record['market']
-        if (profile['bookmaker'] != record['bookmaker']
+        if (market['type'] not in profile.get('markets', ['moneyline'])
+                or profile['bookmaker'] != record['bookmaker']
                 or market['settlement_rule_id'] not in (None, rule_id)
                 or market['period'] not in ('unknown', profile['period'])
                 or market['overtime_included'] not in (None, profile['overtime_included'])):
@@ -204,7 +206,8 @@ def inspect_pair(records, left_id, right_id, *, event_reviews=(), rule_bindings=
             'canonical_event_id': review.canonical_id if review else None,
             'scheduled_start_utc': schedule_key(event['scheduled_start_utc']),
             'schedule_history_utc': list(review.starts) if review else [],
-            'outcome_team_ids': [teams[selection['participant_index']]
+            'outcome_team_ids': [selection['outcome'] if record['market']['type'] == 'total'
+                                 else teams[selection['participant_index']]
                                  for selection in record['selections']] if review else [],
             'spread_lines_by_team': {
                 team: record['market']['line'][index] for index, team in enumerate(teams)
@@ -236,6 +239,14 @@ def inspect_pair(records, left_id, right_id, *, event_reviews=(), rule_bindings=
                  for quote in quotes]
         if all(lines) and left['canonical_event_id'] == right['canonical_event_id'] and lines[0] != lines[1]:
             reasons.append('different_spread_lines')
+
+    periods = [rules.profiles[q['bound_rule_id']]['period'] if q['bound_rule_id']
+               else record['market']['period'] for record, q in zip(pair, quotes)]
+    if periods[0] != periods[1]:
+        reasons.append('different_market_periods')
+    if all(record['market']['type'] == 'total' for record in pair):
+        if total_line(pair[0]['market']['line']) != total_line(pair[1]['market']['line']):
+            reasons.append('different_total_lines')
 
     compatibility = rules.compatibility(left, right)
     if compatibility != 'compatible':

@@ -98,6 +98,21 @@ class PinnacleTests(unittest.TestCase):
                 self.assertIn('spread tables differ', report['error'])
                 self.assertFalse(self.archive.exists())
 
+    def test_total_replay_and_rendered_validation(self):
+        self.save()
+        code, report = self.cli('--snapshot', str(self.snapshot), '--market', 'total')
+        self.assertEqual(code, 0, report)
+        _, _, (record,) = history.load_batch(self.archive, Path(report['manifest']))
+        self.assertEqual(record['market']['line'], '214.5')
+        self.assertEqual([(s['outcome'], s['participant_index'], s['odds_text'])
+                          for s in record['selections']],
+                         [('over', None, '1.990'), ('under', None, '1.884')])
+        self.assertIsNone(record['market']['settlement_rule_id'])
+        self.save(text=self.text.replace('214.5', '215.5'))
+        code, report = self.cli('--snapshot', str(self.snapshot), '--market', 'total')
+        self.assertEqual(code, 1)
+        self.assertIn('total tables differ', report['error'])
+
     def test_browser_path_with_mocked_capture(self):
         page = MagicMock(url=URL + '#all')
         page.goto.return_value.status = 200

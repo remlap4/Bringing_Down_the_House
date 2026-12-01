@@ -1,4 +1,4 @@
-"""Write a local audit report for the current NBA moneyline collection."""
+"""Write a local audit report for the current selected NBA market collection."""
 from collections import Counter, defaultdict
 import csv
 from datetime import datetime, timezone
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from history import atomic_publish, load_batch
 from moneyline_contract import timestamp
-from moneyline_ev import evaluate_moneyline, quote_provenance
+from moneyline_ev import evaluate_moneyline, evaluate_market, quote_provenance
 
 
 COLUMNS = (
@@ -18,11 +18,11 @@ COLUMNS = (
     'candidate_decimal_odds', 'reference_decimal_odds', 'fair_probability', 'ev',
     'reference_overround', 'skew_seconds', 'method', 'max_age_seconds',
     'max_skew_seconds', 'min_ev', 'candidate_quotes', 'reference_quote',
-    'candidate_listings', 'eligible_comparisons', 'qualifying_outcomes',
+    'candidate_listings', 'eligible_comparisons', 'qualifying_outcomes', 'outcome',
 )
 
 
-def report_moneylines(collection, archive, output, reviews):
+def report_moneylines(collection, archive, output, reviews, *, market='moneyline'):
     decision_time = datetime.now(timezone.utc)
     as_of = decision_time.isoformat()
     rows = []
@@ -48,13 +48,15 @@ def report_moneylines(collection, archive, output, reviews):
 
     candidates = defaultdict(list)
     for record in records:
-        if (record['source'] == 'draftkings'
+        if (record['market']['type'] == market and record['source'] == 'draftkings'
                 and timestamp(record['observed_at_utc'], 'observation time') <= decision_time):
             candidates[record['event']['source_event_id']].append(record)
     reasons = Counter()
     eligible = qualifying = 0
     for event_id, listings in sorted(candidates.items()):
-        result = evaluate_moneyline(records, 'draftkings', event_id, 'pinnacle',
+        evaluator = evaluate_moneyline if market == 'moneyline' else evaluate_market
+        options = {} if market == 'moneyline' else {'market': market}
+        result = evaluator(records, 'draftkings', event_id, 'pinnacle', **options,
                                     as_of_utc=as_of, event_reviews=reviews['events'],
                                     rule_bindings=reviews['rule_bindings'])
         row = {key: result[key] for key in
@@ -65,9 +67,9 @@ def report_moneylines(collection, archive, output, reviews):
         # selecting a pair, such as a missing reference or a candidate tie.
         quotes = ([result['candidate']] if result['candidate'] else
                   [quote_provenance(record, decision_time) for record in listings])
-        market = quotes[0]['market']
-        row.update(row_type='comparison', market=market['type'], period=market['period'],
-                   line=market['line'], candidate_quotes=json.dumps(quotes),
+        quote_market = quotes[0]['market']
+        row.update(row_type='comparison', market=quote_market['type'], period=quote_market['period'],
+                   line=quote_market['line'], candidate_quotes=json.dumps(quotes),
                    reference_quote=json.dumps(result['reference']))
         if len(quotes) == 1 and row['scheduled_start_utc'] is None:
             row['scheduled_start_utc'] = quotes[0]['event']['scheduled_start_utc']
@@ -87,7 +89,7 @@ def report_moneylines(collection, archive, output, reviews):
             rows.append(dict(
                 row, status='qualifying' if qualifies else 'below_threshold',
                 reason='' if qualifies else 'ev_below_display_threshold',
-                team_id=estimate['team_id'], fair_probability=estimate['fair_probability'],
+                team_id=estimate['team_id'], outcome=estimate.get('outcome', estimate['team_id']), fair_probability=estimate['fair_probability'],
                 ev=estimate['ev'], candidate_decimal_odds=estimate['candidate_selection']['decimal_odds'],
                 reference_decimal_odds=estimate['reference_selection']['decimal_odds'],
             ))

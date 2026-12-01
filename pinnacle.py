@@ -1,4 +1,4 @@
-"""Validate Pinnacle NBA board captures and archive full-game moneylines."""
+"""Validate Pinnacle NBA board captures and archive full-game NBA markets."""
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -57,6 +57,8 @@ def visible_board(text, *, market='moneyline'):
                     and row[9] == row[11] and re.fullmatch(r'\+[0-9]+', row[13]),
                     'Incomplete or unexpected displayed event row')
             values = ((row[4], row[6]), (row[3], row[5])) if market == 'spread' else (tuple(row[7:9]), None)
+            if market == 'total':
+                values = ((row[10], row[12]), (row[9], row[11]))
             rows.append((tuple(row[:2]), row[2], *values))
             index += 14
         require(bool(rows) and (count is None or len(rows) == int(count)),
@@ -103,6 +105,10 @@ def parse_board(html, *, market='moneyline'):
                 column = column.find_previous_sibling()
                 require(column is not None and not column.has_attr('data-test-id'),
                         'Missing Pinnacle handicap column')
+            if market == 'total':
+                totals = row.select('[data-test-id="total"]')
+                require(len(totals) == 1 and totals[0].parent is row, 'Missing or ambiguous total')
+                column = totals[0]
             buttons = column.select('button')
             require(len(buttons) == 2, f'Expected exactly two {market} selections')
             prices, lines = [], []
@@ -114,7 +120,7 @@ def parse_board(html, *, market='moneyline'):
                 odds = price.get_text(strip=True)
                 require(re.fullmatch(DECIMAL, odds) is not None, f'Invalid decimal {market} price')
                 prices.append(odds)
-                if market == 'spread':
+                if market in ('spread', 'total'):
                     label = button.select_one('[class^="label-"]')
                     require(label is not None and label.get_text(strip=True) == button.get('title'),
                             'Pinnacle handicap label and title disagree')
@@ -221,6 +227,14 @@ def archive_pinnacle(snapshot, archive, device, evidence_path, *, market='moneyl
                                         settlement_rule_id=None, overtime_included=None)
                 record['provenance']['parser_version'] += '-spread'
                 record['verification']['method'] = 'pinnacle_rendered_handicap_table_v1'
+            if market == 'total':
+                require(lines[0] == lines[1], 'Total selections must share one line')
+                record['market'].update(type='total', line=lines[0], source_label='Over / Under',
+                                        settlement_rule_id=None, overtime_included=None)
+                record['provenance']['parser_version'] += '-total'
+                record['verification']['method'] = 'pinnacle_rendered_total_table_v1'
+                for side, outcome in zip(record['selections'], ('over', 'under')):
+                    side.update(participant_index=None, outcome=outcome)
             record['observation_id'] = observation_id(record)
             records.append(validate_observation(record))
     return publish_verified_batch(archive, device, records, len(records), [])

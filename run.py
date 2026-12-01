@@ -72,12 +72,16 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     collect_command = commands.add_parser('collect')
     collect_command.add_argument('--source', choices=['draftkings', 'pinnacle'], default='draftkings')
-    collect_command.add_argument('--market', choices=['moneyline', 'spread'], default='moneyline')
+    collect_command.add_argument('--market', choices=['moneyline', 'spread', 'total'], default='moneyline')
     collect_command.add_argument('--snapshot', type=Path, help='Replay a saved source capture offline')
     moneyline_command = commands.add_parser('moneyline', help='Collect both sources and write an audit CSV')
+    report_command = commands.add_parser('report', help='Collect and audit one NBA market')
+    report_command.add_argument('--market', choices=['moneyline', 'spread', 'total'], required=True)
+    report_command.add_argument('--csv', type=Path, required=True)
+    report_command.add_argument('--reviews', type=Path)
     moneyline_command.add_argument('--csv', type=Path, required=True, help='Path for a new report CSV')
     moneyline_command.add_argument('--reviews', type=Path, help='JSON with reviewed event mappings and rule bindings')
-    for command in (collect_command, moneyline_command):
+    for command in (collect_command, moneyline_command, report_command):
         command.add_argument('--sport', choices=['nba'], required=True)
         command.add_argument('--device', default='local', help='Non-sensitive capture device label')
         command.add_argument('--archive', type=Path, default=Path('archive'))
@@ -86,12 +90,13 @@ def main(argv=None):
         command.add_argument('--channel', choices=['chrome', 'msedge'])
         command.add_argument('--via-home', action='store_true', help='Follow DraftKings’ NBA link from its homepage')
     args = parser.parse_args(argv)
-    command = moneyline_command if args.command == 'moneyline' else collect_command
+    command = {'moneyline': moneyline_command, 'collect': collect_command, 'report': report_command}[args.command]
     if not args.device.strip():
         command.error('--device must contain a non-whitespace character')
     root = Path.cwd()
     os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(Path(__file__).resolve().parent / '.browsers'))
-    if args.command == 'moneyline':
+    if args.command in ('moneyline', 'report'):
+        market = getattr(args, 'market', 'moneyline')
         try:
             reviews = read_json(args.reviews) if args.reviews else {'events': [], 'rule_bindings': []}
             fields(reviews, 'events rule_bindings', 'matching reviews')
@@ -101,13 +106,13 @@ def main(argv=None):
             archive, database = args.archive.resolve(), args.database.resolve()
             require(output != database, 'Report and database paths must differ')
             adapters = [
-                PinnacleAdapter(headed=not args.headless, channel=args.channel),
-                DraftKingsAdapter(headed=not args.headless, channel=args.channel, via_home=args.via_home),
+                PinnacleAdapter(headed=not args.headless, channel=args.channel, market=market),
+                DraftKingsAdapter(headed=not args.headless, channel=args.channel, via_home=args.via_home, market=market),
             ]
             collection = collect(adapters, root, archive, database, args.device)
-            return report_moneylines(collection, archive, output, reviews)
+            return report_moneylines(collection, archive, output, reviews, market=market)
         except (ValueError, OSError) as exc:
-            print(f'Moneyline report error: {exc}', file=sys.stderr)
+            print(f'Market report error: {exc}', file=sys.stderr)
             return 1
     snapshot = args.snapshot.resolve() if args.snapshot else None
     if snapshot and not snapshot.is_relative_to(root):

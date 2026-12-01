@@ -1,4 +1,4 @@
-"""Version 1 NBA moneyline observation contract (stdlib only).
+"""Version 1 NBA two-outcome observation contract (stdlib only).
 
 Validation permits unresolved identity/rules in historical storage; it never
 certifies an observation for cross-book analysis. See config/moneyline-v1.md.
@@ -58,6 +58,14 @@ def signed_spread(value):
     return Decimal(value.replace('−', '-'))
 
 
+def total_line(value):
+    require(isinstance(value, str) and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', value),
+            'Total requires an unsigned decimal line')
+    number = Decimal(value)
+    require(number > 0, 'Total line must be positive')
+    return number
+
+
 def validate_observation(record):
     fields(record, 'schema_version observation_id run_id source bookmaker source_url observed_at_utc source_updated_at_utc event market selections provenance verification', 'observation')
     require(type(record['schema_version']) is int and record['schema_version'] == 1, 'unsupported schema_version')
@@ -101,6 +109,9 @@ def validate_observation(record):
                 'Spread requires two full-game lines')
         first, second = map(signed_spread, lines)
         require(first == second.copy_negate(), 'Spread lines must be exact opposites')
+    elif market['type'] == 'total':
+        require(market['period'] == 'full_game', 'Total requires full-game period')
+        total_line(market['line'])
     else:
         require(market['type'] == 'moneyline' and market['line'] is None,
                 'Expected an unhandicapped moneyline or full-game spread')
@@ -118,14 +129,22 @@ def validate_observation(record):
     seen = set()
     selection_ids = set()
     for selection in selections:
-        fields(selection, 'source_selection_id participant_index odds_text odds_format decimal_odds status', 'selection')
+        fields(selection, 'source_selection_id participant_index odds_text odds_format decimal_odds status'
+               + (' outcome' if market['type'] == 'total' else ''), 'selection')
         string(selection['source_selection_id'], 'source_selection_id', nullable=True)
         if selection['source_selection_id'] is not None:
             require(selection['source_selection_id'] not in selection_ids, 'duplicate selection ID')
             selection_ids.add(selection['source_selection_id'])
         index = selection['participant_index']
-        require(type(index) is int and index in (0, 1) and index not in seen, 'selection must map once to each participant')
-        seen.add(index)
+        if market['type'] == 'total':
+            # Over/under refer to the combined score, never to either team.
+            outcome = selection['outcome']
+            require(index is None and isinstance(outcome, str) and outcome in ('over', 'under')
+                    and outcome not in seen, 'Total requires distinct over/under outcomes without participant mapping')
+            seen.add(outcome)
+        else:
+            require(type(index) is int and index in (0, 1) and index not in seen, 'selection must map once to each participant')
+            seen.add(index)
         require(isinstance(selection['status'], str) and selection['status'] in ('available', 'unavailable'), 'invalid price status')
         require(isinstance(selection['odds_format'], str) and selection['odds_format'] in ('american', 'decimal'), 'unsupported odds format')
         string(selection['odds_text'], 'odds_text', nullable=selection['status'] == 'unavailable')

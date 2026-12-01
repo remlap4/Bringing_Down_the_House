@@ -118,7 +118,8 @@ def parse_html(html, metadata, *, market='moneyline'):
     heading = soup.find('h1')
     if not heading or 'NBA' not in heading.get_text():
         raise ValueError('NBA heading missing: wrong page, access challenge or incomplete capture.')
-    market_code, label = ('0HC', 'Spread') if market == 'spread' else ('0ML', 'Moneyline')
+    market_code, label = {'moneyline': ('0ML', 'Moneyline'), 'spread': ('0HC', 'Spread'),
+                          'total': ('0OU', 'Total')}[market]
     cards = soup.select('[data-testid="market-template"]')
     records, issues, seen = [], [], {}
     for card in cards:
@@ -161,9 +162,13 @@ def parse_html(html, metadata, *, market='moneyline'):
             selections.append({'team': team, 'odds_text': raw, 'decimal_odds': decimal,
                                'status': 'unavailable' if unavailable else 'available',
                                'selection_id': button.get('data-testid')})
-            if market == 'spread':
+            if market in ('spread', 'total'):
                 points = button.select_one('[data-testid="button-points-market-board"]')
                 selections[-1]['line'] = points.get_text(strip=True) if points else None
+                if market == 'total':
+                    title = button.select_one('[data-testid="button-title-market-board"]')
+                    selections[-1]['outcome'] = {'O': 'over', 'U': 'under'}.get(
+                        title.get_text(strip=True) if title else None)
         if len(selections) != 2:
             continue
         record = {'sportsbook': 'draftkings', 'league': 'NBA', 'event_id': event_id,
@@ -230,7 +235,7 @@ def capture_snapshot(args, folder):
                 # Still wait for odds before freezing the page evidence.
                 if response is None or response.status < 400:
                     try:
-                        market_code = '0HC' if getattr(args, 'market', None) == 'spread' else '0ML'
+                        market_code = {'spread': '0HC', 'total': '0OU'}.get(getattr(args, 'market', None), '0ML')
                         page.locator(f'button[data-testid*="-{market_code}"]').first.wait_for(
                             state='attached', timeout=30000)
                     except PlaywrightTimeout:

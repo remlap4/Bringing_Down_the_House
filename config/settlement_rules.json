@@ -27,6 +27,9 @@
           "html_sha256": "9020a05bca0982d2fb1be564e1cb8e79d61833e605c1ff0ff8559aa83a4bd669",
           "http_status": 200
         }
+      ],
+      "markets": [
+        "moneyline"
       ]
     },
     {
@@ -59,6 +62,9 @@
           "html_sha256": "e087476e2e7055ae8d6bd68081790e218d392689b8607c3942beea179151035b",
           "http_status": 200
         }
+      ],
+      "markets": [
+        "moneyline"
       ]
     }
   ],

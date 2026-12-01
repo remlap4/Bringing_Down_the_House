@@ -126,8 +126,53 @@ strings in `market.line` follow the participant indices, and `history.py export`
 includes the corresponding `spread_line` for each selection. Use `matching.py`
 with two observation IDs to inspect exact signed lines by canonical team.
 This allows differing team display order and detects either a changed handicap or
-a sign assigned to the wrong team. Spread settlement review and EV are outside
-the current analysis scope.
+a sign assigned to the wrong team. Half-point spread EV uses the gated analysis
+path below; live spread settlement review remains outstanding.
+
+## Totals and market reports
+
+Main full-game totals use the same collection and offline replay path:
+
+```sh
+.venv/bin/python run.py collect --sport nba --source pinnacle --market total
+.venv/bin/python run.py collect --sport nba --source draftkings --market total --snapshot data/PATH_TO_CAPTURE
+.venv/bin/python run.py report --sport nba --market spread --csv data/reports/spread.csv
+.venv/bin/python run.py report --sport nba --market total --csv data/reports/total.csv
+```
+
+`report` captures both sources and writes one selected market's audit CSV. It also
+accepts `--market moneyline`; the existing `moneyline` command is retained.
+Use a new CSV path for each report. These commands make live requests unless
+`collect --snapshot` is supplied. Verification tests use mocks and saved evidence.
+
+Totals preserve one positive decimal-string `market.line`. Each selection has an
+explicit `outcome` of `over` or `under` and a null `participant_index`: neither
+outcome belongs to an individual team. Both displayed thresholds must agree.
+HTML outcomes, lines, and prices must match the independently parsed rendered
+board before archiving. Integer totals are retained in history. CSV history
+exports add `total_line` and `outcome`, leaving participant fields blank for totals.
+
+For offline analysis, use `moneyline_ev.evaluate_market` with the same arguments
+as `evaluate_moneyline` plus `market="spread"` or `market="total"`. The evaluator
+selects only that market, aligns canonical teams or over/under outcomes, requires
+exact matching lines, and preserves freshness and settlement checks. It only
+calculates derivative EV on half-point lines. Integer and other fractional lines
+return `unsupported_non_half_point_line`; the two-outcome formula does not model
+push probability. Total estimates have a null `team_id` and an explicit `outcome`.
+Reports include these identifiers and quote provenance.
+
+Software implementation can be verified without approving live comparisons.
+The successful EV tests use isolated synthetic compatible profiles; they do not
+modify the shipped registry or provide a runtime override. Its profiles explicitly
+cover moneylines only, and that source pairing remains settlement-incompatible.
+Unreviewed live spreads/totals return `unsupported_market_rule_review` and no
+estimates. Live approval remains a separate evidence task covering market-specific
+rules, applicable jurisdiction, quote bindings, and compatible settlement behavior.
+There is no conditional research mode or assumption that every game completes normally.
+
+Offline replay of six saved source captures verified 72 totals / 144 selections,
+with identical CSV exports after direct ingestion and archive rebuild. This
+checks parsing and storage against the saved layouts, not present-day site access.
 
 ## Collect and report NBA moneylines
 

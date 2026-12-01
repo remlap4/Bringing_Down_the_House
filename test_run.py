@@ -84,6 +84,51 @@ class CollectionTests(unittest.TestCase):
                             '-3.5\n−115\nU\n221.5\n−110\n−179\nToday 7:40 PM\nMore Bets')
         return captured
 
+    def total_evidence(self):
+        captured = self.spread_evidence()
+        # Synthetic totals use the observed O/U labels and dedicated market code.
+        buttons = ''.join(
+            f'<button data-testid="component-builder-market-button-34936963-0OUfixture{side}">'
+            f'<span data-testid="button-title-market-board">{side}</span>'
+            '<span data-testid="button-points-market-board">221.5</span>'
+            '<span data-testid="button-odds-market-board">−110</span></button>'
+            for side in ('O', 'U'))
+        # Insert within the event card, alongside the existing price buttons.
+        captured['html'] = captured['html'].replace(
+            '<button data-testid="component-builder-market-button-34936963-0HC',
+            buttons + '<button data-testid="component-builder-market-button-34936963-0HC', 1)
+        return captured
+
+    def test_collect_total_archives_and_exports_outcomes_without_team_mapping(self):
+        self.total_evidence()
+        code, report = self.run_cli('--market', 'total')
+        self.assertEqual(code, 0, report)
+        _, _, (record,) = history.load_batch(self.archive, Path(report['manifest']))
+        self.assertEqual(record['market']['line'], '221.5')
+        self.assertEqual([s['outcome'] for s in record['selections']], ['over', 'under'])
+        self.assertTrue(all(s['participant_index'] is None for s in record['selections']))
+        output = io.StringIO()
+        history.export_csv(self.database, output)
+        rows = list(csv.DictReader(io.StringIO(output.getvalue())))
+        self.assertEqual({r['outcome'] for r in rows}, {'over', 'under'})
+        self.assertTrue(all(r['total_line'] == '221.5' and r['participant'] == '' for r in rows))
+
+    def test_total_rejects_reversed_labels_and_changed_visible_lines(self):
+        for change in ('label', 'line', 'unavailable'):
+            with self.subTest(change=change):
+                event = test_scraper.EventTests()
+                self.page.evaluate.return_value['html'] = event.fixture(event.start())
+                captured = self.total_evidence()
+                if change == 'label':
+                    captured['html'] = captured['html'].replace('>O</span>', '>U</span>')
+                elif change == 'line':
+                    captured['text'] = captured['text'].replace('221.5', '222.5')
+                else:
+                    captured['html'] = captured['html'].replace('button data-testid="component-builder-market-button-34936963-0OU', 'button disabled data-testid="component-builder-market-button-34936963-0OU')
+                code, report = self.run_cli('--market', 'total')
+                self.assertEqual(code, 1, report)
+                self.assertFalse(self.archive.exists())
+
     def test_collect_spread_preserves_paired_lines_in_history(self):
         self.spread_evidence()
         code, result = self.run_cli('--market', 'spread')

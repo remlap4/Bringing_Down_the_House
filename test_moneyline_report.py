@@ -38,7 +38,7 @@ class MoneylineReportTests(unittest.TestCase):
         prices(self.records['draftkings'], 2.10, 1.80)
         prices(self.records['pinnacle'], 1.91, 1.91)
 
-    def execute(self, *, failed=(), compatible=False, filename='report.csv'):
+    def execute(self, *, failed=(), compatible=False, filename='report.csv', market='moneyline'):
         adapters = {}
         for source, record in self.records.items():
             adapter = Mock(source=source)
@@ -58,6 +58,10 @@ class MoneylineReportTests(unittest.TestCase):
             registry['comparisons'][0].update(full_settlement_equivalence=True,
                                               analysis_compatibility='approved')
 
+        if compatible:
+            for profile in registry['profiles']:
+                profile['markets'] = [market]
+
         output = self.root / filename
         stdout = io.StringIO()
         with (patch('run.Path.cwd', return_value=self.root),
@@ -69,7 +73,8 @@ class MoneylineReportTests(unittest.TestCase):
                     registry if path.name == 'settlement_rules.json' else read_json(path)),
               redirect_stdout(stdout)):
             clock.now.return_value = datetime.fromisoformat(DECISION)
-            status = run.main(['moneyline', '--sport', 'nba', '--headless',
+            command = ['moneyline'] if market == 'moneyline' else ['report', '--market', market]
+            status = run.main([*command, '--sport', 'nba', '--headless',
                                '--database', str(self.database), '--archive', str(self.archive),
                                '--csv', str(output), '--reviews', str(self.reviews)])
         with output.open(encoding='utf-8', newline='') as handle:
@@ -130,3 +135,28 @@ class MoneylineReportTests(unittest.TestCase):
         status, _, rows = self.execute(compatible=True, filename='below-threshold.csv')
         self.assertEqual(status, 0)
         self.assertEqual(rows[-1]['status'], 'no_qualifying_outcomes')
+
+    def test_derivative_reports_keep_live_rules_closed_and_fixture_math_auditable(self):
+        for market in ('spread', 'total'):
+            for record in self.records.values():
+                record['market'].update(type=market, period='full_game',
+                    line=('220.5' if market == 'total' else
+                          (['-3.5', '+3.5'] if record['source'] == 'draftkings' else ['+3.5', '-3.5'])))
+                if market == 'total':
+                    for side, outcome in zip(record['selections'], ('over', 'under')):
+                        side.update(participant_index=None, outcome=outcome)
+                record['provenance']['parser_version'] = 'synthetic-fixture-' + market
+                record['observation_id'] = history.observation_id(record)
+            code, _, rows = self.execute(market=market, filename=market+'-blocked.csv')
+            self.assertEqual(code, 0)
+            self.assertIn('unsupported_market_rule_review', rows[2]['reason'])
+            self.assertEqual(rows[2]['ev'], '')
+            code, _, rows = self.execute(market=market, compatible=True, filename=market+'-fixture.csv')
+            self.assertEqual(code, 0)
+            estimates = [r for r in rows if r['row_type'] == 'comparison']
+            self.assertEqual(len(estimates), 2)
+            self.assertTrue(all(r['market'] == market for r in estimates))
+            self.assertAlmostEqual(float(estimates[0]['ev']), .05)
+            if market == 'total':
+                self.assertEqual({r['outcome'] for r in estimates}, {'over', 'under'})
+                self.assertTrue(all(r['team_id'] == '' for r in estimates))

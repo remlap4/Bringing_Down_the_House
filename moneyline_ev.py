@@ -1,16 +1,23 @@
-"""Estimate NBA pregame moneyline EV from a fixed offline observation set."""
+"""Estimate NBA pregame two-outcome EV from a fixed offline observation set."""
 from collections import defaultdict
 import math
+from decimal import Decimal
 
 from history import encode, sha
 from matching import NBAEventMatcher, inspect_pair
 from moneyline_contract import ContractError, require, string, timestamp
 
 
-def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_source, *,
+def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_source, **settings):
+    return evaluate_market(records, candidate_source, candidate_event_id, reference_source,
+                           market='moneyline', **settings)
+
+
+def evaluate_market(records, candidate_source, candidate_event_id, reference_source, *, market,
                        as_of_utc, event_reviews=(), rule_bindings=(),
                        max_age_seconds=120, max_skew_seconds=60, min_ev=0.02):
     """Select one source pair and return eligible estimates or rejection reasons."""
+    require(market in ('moneyline', 'spread', 'total'), 'Unsupported market')
     for name, value in (('candidate_source', candidate_source),
                         ('candidate_event_id', candidate_event_id),
                         ('reference_source', reference_source)):
@@ -36,7 +43,7 @@ def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_
     visible = []
     listings = defaultdict(list)
     for record in records:
-        if record['market']['type'] != 'moneyline':
+        if record['market']['type'] != market:
             continue
         observed = timestamp(record['observed_at_utc'], 'observation time')
         if observed <= as_of:
@@ -91,6 +98,13 @@ def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_
         result[role]['bound_rule_id'] = matched['bound_rule_id']
     result['canonical_event_id'] = left['canonical_event_id']
     reasons = match['reasons']
+    if market != 'moneyline':
+        # Integer lines need push probability; do not apply a two-outcome formula.
+        for record in (candidate, reference):
+            line = record['market']['line']
+            line = line[0] if market == 'spread' else line
+            if abs(Decimal(line.replace('−', '-'))) % 1 != Decimal('0.5'):
+                reasons.append('unsupported_non_half_point_line')
     if candidate['bookmaker'] == reference['bookmaker']:
         reasons.append('same_bookmaker')
     if reasons:
@@ -120,7 +134,8 @@ def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_
     for team, offer in zip(left['outcome_team_ids'], result['candidate']['selections']):
         probability = implied[team] / total
         ev = probability * offer['decimal_odds'] - 1
-        estimate = {'team_id': team, 'fair_probability': probability, 'ev': ev,
+        estimate = {'team_id': team if market != 'total' else None,
+                    'outcome': team, 'fair_probability': probability, 'ev': ev,
                     'candidate_selection': offer, 'reference_selection': reference_prices[team]}
         result['estimates'].append(estimate)
         if ev > 0 and (ev >= min_ev or math.isclose(ev, min_ev, rel_tol=1e-12)):

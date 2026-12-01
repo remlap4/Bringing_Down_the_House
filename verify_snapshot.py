@@ -33,7 +33,17 @@ def verify_records(records, text):
         lines = matches[0].splitlines()
         price = r'[+\-−]\d+|EVEN|EVS'
         actual = [s['odds_text'] for s in record['selections']]
-        if record['market'] == 'spread':
+        if record['market'] == 'total':
+            # Parse both complete displayed rows; bind labels, lines and prices.
+            handicap = rf'[+\-−][0-9]+(?:\.[0-9]+)?\n(?:{price})\n'
+            total = rf'([OU])\n([0-9]+(?:\.[0-9]+)?)\n({price})\n(?:{price})'
+            board = re.fullmatch(handicap + total + r'\n' + handicap + total + r'(?:\n.*)?',
+                '\n'.join(line for line in lines if line not in ('Spread', 'Total', 'Moneyline')), re.S)
+            expected = [(s.get('outcome'), s.get('line'), s['odds_text']) for s in record['selections']]
+            if not board or [(dict(O='over', U='under')[board[i]], board[i+1], board[i+2])
+                             for i in (1, 4)] != expected:
+                raise ValueError(f"{record['event_id']}: visible total outcomes, lines or prices differ from HTML")
+        elif record['market'] == 'spread':
             # Read the two rendered team rows by column position. A signed
             # integer handicap can look like an American price on its own.
             side = r'([+\-−][0-9]+(?:\.[0-9]+)?)\n(' + price + r')\n'
@@ -58,6 +68,8 @@ def verify_records(records, text):
         if record['market'] == 'spread':
             check['spread_lines'] = actual_lines
             check['spread_prices'] = actual
+        elif record['market'] == 'total':
+            check['totals'] = expected
         else:
             check['moneylines'] = actual
         checks.append(check)

@@ -15,7 +15,8 @@ def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_
 
 def evaluate_market(records, candidate_source, candidate_event_id, reference_source, *, market,
                        as_of_utc, event_reviews=(), rule_bindings=(),
-                       max_age_seconds=120, max_skew_seconds=60, min_ev=0.02):
+                       max_age_seconds=120, max_skew_seconds=60, min_ev=0.02,
+                       reference_before=None):
     """Select one source pair and return eligible estimates or rejection reasons."""
     require(market in ('moneyline', 'spread', 'total'), 'Unsupported market')
     for name, value in (('candidate_source', candidate_source),
@@ -107,15 +108,12 @@ def evaluate_market(records, candidate_source, candidate_event_id, reference_sou
                 reasons.append('unsupported_non_half_point_line')
     if candidate['bookmaker'] == reference['bookmaker']:
         reasons.append('same_bookmaker')
-    if reasons:
-        return reject(*reasons)
 
     result['scheduled_start_utc'] = left['scheduled_start_utc']
-    reasons = []
     for role in ('candidate', 'reference'):
         if result[role]['age_seconds'] > max_age_seconds:
             reasons.append(f'stale_{role}')
-    if timestamp(left['scheduled_start_utc'], 'scheduled start') <= as_of:
+    if left['scheduled_start_utc'] and timestamp(left['scheduled_start_utc'], 'scheduled start') <= as_of:
         reasons.append('event_started')
     candidate_time = timestamp(candidate['observed_at_utc'], 'candidate observation time')
     reference_time = timestamp(reference['observed_at_utc'], 'reference observation time')
@@ -123,6 +121,27 @@ def evaluate_market(records, candidate_source, candidate_event_id, reference_sou
     result['skew_seconds'] = skew
     if skew > max_skew_seconds:
         reasons.append('excessive_capture_skew')
+    if reference_before is not None:
+        opening = [record for record in reference_before
+                   if record['source'] == reference_source and record['market']['type'] == market
+                   and (record['event']['source_event_id'] == reference['event']['source_event_id']
+                        or events.parts(record)[2:] == (teams, start))]
+        if len(opening) != 1:
+            reasons.append('missing_reference_before' if not opening else 'ambiguous_reference_before')
+        else:
+            before, = opening
+            result['reference_before'] = quote_provenance(before, as_of)
+            before_time = timestamp(before['observed_at_utc'], 'opening reference time')
+            if not before_time < candidate_time < reference_time:
+                reasons.append('invalid_reference_bracket_order')
+            if result['reference_before']['age_seconds'] > max_age_seconds:
+                reasons.append('stale_reference_before')
+            if abs((candidate_time - before_time).total_seconds()) > max_skew_seconds:
+                reasons.append('excessive_reference_before_skew')
+            # Compare the same listing and market with prices in displayed outcome
+            # order. A changed line, listing, orientation or price breaks the bracket.
+            if reference_state(before) != reference_state(reference):
+                reasons.append('reference_changed_during_bracket')
     if reasons:
         return reject(*reasons)
 
@@ -141,6 +160,17 @@ def evaluate_market(records, candidate_source, candidate_event_id, reference_sou
         if ev > 0 and (ev >= min_ev or math.isclose(ev, min_ev, rel_tol=1e-12)):
             result['signals'].append(estimate)
     return result
+
+
+def reference_state(record):
+    event = record['event']
+    return (
+        record['bookmaker'], event['source_event_id'], event['scheduled_start_utc'],
+        event['status'], event['participants'], record['market'],
+        record['verification']['price_check'],
+        [(side['participant_index'], side.get('outcome'), side['status'], side['decimal_odds'])
+         for side in record['selections']],
+    )
 
 
 def quote_provenance(record, as_of):

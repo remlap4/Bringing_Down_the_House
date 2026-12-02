@@ -1,4 +1,5 @@
-from contextlib import redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import io
 import json
@@ -207,6 +208,90 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('503', result['error'])
         self.assertFalse(self.archive.exists())
 
+    def test_transient_http_recovery_preserves_failed_evidence(self):
+        self.page.goto.side_effect = [MagicMock(status=503), MagicMock(status=200)]
+        with patch('run.sleep') as pause:
+            code, result = self.run_cli('--retries', '2')
+        self.assertEqual((code, result['health']), (0, 'recovered'))
+        failed, successful = result['attempts']
+        self.assertNotEqual(failed['snapshot'], successful['snapshot'])
+        self.assertTrue((Path(failed['snapshot']) / 'page.html').is_file())
+        self.assertIn('503', failed['error'])
+        pause.assert_called_once_with(5)
+        self.assertEqual(history.check_archive(self.archive)['batches'], 1)
+
+    def test_retry_budget_and_nonretryable_layout_or_http_failure(self):
+        with patch('run.sleep') as pause:
+            self.page.goto.side_effect = TimeoutError('navigation timed out')
+            code, result = self.run_cli('--retries', '2')
+            self.assertEqual((code, result['health'], len(result['attempts'])), (1, 'failed', 3))
+            self.assertEqual([call.args[0] for call in pause.call_args_list], [5, 10])
+            pause.reset_mock()
+            self.page.goto.side_effect = None
+            self.page.goto.return_value.status = 429
+            code, result = self.run_cli('--retries', '2')
+            self.assertEqual((code, len(result['attempts'])), (1, 1))
+            self.page.goto.return_value.status = 200
+            html = self.page.evaluate.return_value['html']
+            self.page.evaluate.return_value['html'] = '<html>Changed layout</html>'
+            code, result = self.run_cli('--retries', '2')
+            self.assertEqual((code, result['phase'], len(result['attempts'])),
+                             (1, 'validate_or_archive', 1))
+            self.assertIn('NBA heading missing', result['error'])
+            pause.assert_not_called()
+        self.assertFalse(self.archive.exists())
+        self.page.evaluate.return_value['html'] = html
+        self.assertEqual(self.run_cli()[0], 0)
+
+    def test_watch_emits_bounded_rounds_and_continues_after_failed_source(self):
+        pinnacle = MagicMock(source='pinnacle')
+        pinnacle.capture.side_effect = TimeoutError('navigation timed out')
+        draftkings = run.DraftKingsAdapter(headed=False, channel=None, via_home=False)
+        original = draftkings.capture
+
+        def capture(snapshot):
+            # A later capture of identical prices must create a new observation.
+            seconds = self.page.goto.call_count
+            self.page.evaluate.return_value['captured_at'] = f'2026-11-07T23:00:0{seconds}Z'
+            original(snapshot)
+
+        stdout = io.StringIO()
+        with (patch('run.Path.cwd', return_value=self.root),
+              patch('run.PinnacleAdapter', return_value=pinnacle),
+              patch('run.DraftKingsAdapter', return_value=draftkings),
+              patch.object(draftkings, 'capture', side_effect=capture),
+              patch('run.sleep') as pause, redirect_stdout(stdout)):
+            code = run.main(['watch', '--sport', 'nba', '--market', 'moneyline', '--runs', '2',
+                             '--archive', str(self.archive), '--database', str(self.database)])
+        first, second, summary = map(json.loads, stdout.getvalue().splitlines())
+        self.assertEqual(code, 1)
+        self.assertEqual([first['round'], second['round']], [1, 2])
+        self.assertEqual(summary, {'rounds_completed': 2,
+                                  'source_health': {'pinnacle': {'failed': 2},
+                                                    'draftkings': {'healthy': 2}}})
+        pause.assert_called_once_with(60)
+        self.assertEqual(pinnacle.capture.call_count, 2)
+        self.assertEqual(history.check_archive(self.archive)['batches'], 2)
+
+    def test_concurrent_snapshot_replays_share_archive_and_database(self):
+        adapter = run.DraftKingsAdapter(headed=False, channel=None, via_home=False)
+        snapshots = [self.root / 'capture-1', self.root / 'capture-2']
+        for index, snapshot in enumerate(snapshots):
+            self.page.evaluate.return_value['captured_at'] = f'2026-11-07T23:00:0{index}Z'
+            adapter.capture(snapshot)
+
+        def replay(snapshot):
+            return run.collect([adapter], self.root, self.archive, self.database,
+                               'test', saved_snapshot=snapshot)['sources'][0]
+
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            reports = list(workers.map(replay, [*snapshots, snapshots[0]]))
+        self.assertEqual([report['status'] for report in reports], ['completed'] * 3, reports)
+        self.assertEqual(reports[0]['manifest'], reports[2]['manifest'])
+        self.assertEqual(history.check_archive(self.archive)['batches'], 2)
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(history.database_summary(connection)['observations']['count'], 2)
+
     def test_via_home_checks_target_response(self):
         navigation = self.page.expect_navigation.return_value.__enter__.return_value
         navigation.value.status = 503
@@ -223,13 +308,19 @@ class CollectionTests(unittest.TestCase):
                 raise KeyboardInterrupt
             publish(path, data)
 
-        with patch.object(history, 'atomic_publish', side_effect=interrupt_manifest):
+        diagnostic = io.StringIO()
+        with (patch.object(history, 'atomic_publish', side_effect=interrupt_manifest),
+              redirect_stderr(diagnostic)):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_cli()
         self.assertEqual(len(list(self.archive.rglob('*.jsonl'))), 1)
         self.assertFalse(list(self.archive.rglob('*.json')))
         self.assertFalse(self.database.exists())
         self.assertEqual(history.ingest(self.archive, self.database)['imports']['count'], 0)
+        self.assertIn('interrupted during validate_or_archive', diagnostic.getvalue())
+        snapshot, = (self.root / 'data/raw').glob('*/draftkings')
+        self.assertEqual(self.run_cli('--snapshot', str(snapshot))[0], 0)
+        self.assertEqual(history.check_archive(self.archive)['batches'], 1)
 
     def test_import_failure_reports_the_recoverable_manifest(self):
         with patch('run.ingest', side_effect=sqlite3.OperationalError('database unavailable')):

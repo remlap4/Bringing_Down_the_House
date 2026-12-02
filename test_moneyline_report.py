@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from copy import deepcopy
 import csv
 from datetime import datetime
 import io
@@ -38,7 +39,8 @@ class MoneylineReportTests(unittest.TestCase):
         prices(self.records['draftkings'], 2.10, 1.80)
         prices(self.records['pinnacle'], 1.91, 1.91)
 
-    def execute(self, *, failed=(), compatible=False, filename='report.csv', market='moneyline'):
+    def execute(self, *, failed=(), compatible=False, filename='report.csv', market='moneyline',
+                opening=None, closing_failed=False):
         adapters = {}
         for source, record in self.records.items():
             adapter = Mock(source=source)
@@ -49,6 +51,13 @@ class MoneylineReportTests(unittest.TestCase):
                 history.publish_verified_batch(archive, device, [record], 1, [])
             )
             adapters[source] = adapter
+        if opening is not None:
+            reference = adapters['pinnacle']
+            captures = iter((opening, self.records['pinnacle']))
+            reference.capture.side_effect = [None, TimeoutError('closing capture failed')
+                                             if closing_failed else None]
+            reference.archive.side_effect = lambda snapshot, archive, device, evidence: (
+                history.publish_verified_batch(archive, device, [next(captures)], 1, []))
         self.reviews.write_text(json.dumps({
             'events': [], 'rule_bindings': [binding(record) for record in self.records.values()],
         }), encoding='utf-8')
@@ -76,10 +85,67 @@ class MoneylineReportTests(unittest.TestCase):
             command = ['moneyline'] if market == 'moneyline' else ['report', '--market', market]
             status = run.main([*command, '--sport', 'nba', '--headless',
                                '--database', str(self.database), '--archive', str(self.archive),
-                               '--csv', str(output), '--reviews', str(self.reviews)])
+                               '--csv', str(output), '--reviews', str(self.reviews),
+                               *(['--bracket-reference'] if opening is not None else [])])
         with output.open(encoding='utf-8', newline='') as handle:
             rows = list(csv.DictReader(handle))
         return status, stdout.getvalue(), rows
+
+    def set_observed(self, record, observed):
+        record['observed_at_utc'] = f'2026-11-17T{observed}+00:00'
+        record['run_id'] = history.identifier(record['source'], record['provenance']['html_sha256'],
+                                              record['observed_at_utc'])
+        record['observation_id'] = history.observation_id(record)
+
+    def test_bracket_accepts_stable_prices_and_rejects_changed_and_missing_close(self):
+        closing = self.records['pinnacle']
+        self.set_observed(closing, '20:01:20')
+        opening = deepcopy(closing)
+        self.set_observed(opening, '20:00:50')
+        status, _, rows = self.execute(compatible=True, opening=opening)
+        self.assertEqual(status, 0)
+        self.assertEqual([row['role'] for row in rows[:3]],
+                         ['reference_before', 'primary', 'reference_after'])
+        self.assertEqual(rows[3]['status'], 'qualifying')
+        self.assertEqual(json.loads(rows[3]['reference_before_quote'])['observation_id'],
+                         opening['observation_id'])
+        self.assertEqual(json.loads(rows[3]['reference_quote'])['observation_id'],
+                         closing['observation_id'])
+
+        self.set_observed(opening, '20:00:45')
+        prices(opening, 1.85, 1.95)
+        status, _, rows = self.execute(compatible=True, opening=opening, filename='changed.csv')
+        self.assertEqual(status, 0)
+        self.assertEqual(rows[3]['reason'], 'reference_changed_during_bracket')
+        self.assertEqual(rows[3]['ev'], '')
+
+        status, _, rows = self.execute(compatible=True, opening=opening, closing_failed=True,
+                                       filename='missing-close.csv')
+        self.assertEqual(status, 1)
+        self.assertEqual(rows[2]['health'], 'failed')
+        self.assertEqual(rows[3]['reason'], 'missing_reference')
+
+    def test_stale_reference_is_visible_even_with_incompatible_settlement(self):
+        self.set_observed(self.records['pinnacle'], '19:59:59')
+        status, _, rows = self.execute()
+        self.assertEqual(status, 0)
+        self.assertIn('stale_reference', rows[2]['reason'])
+        self.assertIn('settlement_incompatible', rows[2]['reason'])
+        self.assertEqual(rows[2]['ev'], '')
+
+    def test_bracket_rejects_stale_open_and_out_of_order_captures(self):
+        closing = self.records['pinnacle']
+        self.set_observed(closing, '20:01:20')
+        opening = deepcopy(closing)
+        for observed, expected in [('19:59:59', 'stale_reference_before'),
+                                   ('20:01:05', 'invalid_reference_bracket_order')]:
+            with self.subTest(observed=observed):
+                self.set_observed(opening, observed)
+                status, _, rows = self.execute(compatible=True, opening=opening,
+                                               filename=f'{expected}.csv')
+                self.assertEqual(status, 0)
+                self.assertIn(expected, rows[3]['reason'])
+                self.assertEqual(rows[3]['ev'], '')
 
     def test_incompatible_pair_stores_history_and_reports_provenance(self):
         status, terminal, rows = self.execute()
@@ -115,6 +181,22 @@ class MoneylineReportTests(unittest.TestCase):
         self.assertEqual([row['status'] for row in rows], ['failed', 'failed', 'collection_failed'])
         self.assertFalse(self.database.exists())
         self.assertFalse(self.archive.exists())
+
+    def test_report_cannot_replace_csv_claimed_after_preflight(self):
+        output = self.root / 'report.csv'
+        publish = history.atomic_publish
+
+        def concurrent_write(path, data, **options):
+            path.write_bytes(b'other report\n')
+            publish(path, data, **options)
+
+        with (patch('moneyline_report.atomic_publish', side_effect=concurrent_write),
+              patch('sys.stderr', new_callable=io.StringIO) as stderr):
+            status, _, _ = self.execute()
+        self.assertEqual(status, 1)
+        self.assertIn('File exists', stderr.getvalue())
+        self.assertEqual(output.read_bytes(), b'other report\n')
+        self.assertEqual(history.check_archive(self.archive)['batches'], 2)
 
     def test_compatible_estimates_and_below_threshold_summary(self):
         status, terminal, rows = self.execute(compatible=True)

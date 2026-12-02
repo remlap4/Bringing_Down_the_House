@@ -79,7 +79,7 @@ def observation_id(record):
                       record['provenance']['parser_version'], record['schema_version'])
 
 
-def atomic_publish(path, data):
+def atomic_publish(path, data, *, exclusive=False):
     """Link a fully written file into place without overwriting another writer."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix='.', suffix='.tmp', delete=False) as handle:
@@ -92,6 +92,8 @@ def atomic_publish(path, data):
             try:
                 os.link(temporary, path)
             except FileExistsError:
+                if exclusive:
+                    raise
                 require(path.read_bytes() == data, f'Immutable file conflict: {path}')
         finally:
             temporary.unlink(missing_ok=True)

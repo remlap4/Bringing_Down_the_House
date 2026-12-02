@@ -43,6 +43,7 @@ class SourceProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = capture_page(FakePage(navigation_error=True), FakePage.url, Path(tmp)/'probe', 1000)
             self.assertEqual(result['status'], 'failed')
+            self.assertTrue(result['transient_navigation_error'])
             self.assertIn('navigation timed out', result['errors'][0])
 
 

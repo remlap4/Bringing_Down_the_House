@@ -23,6 +23,11 @@ The project uses **Python**, **Playwright with Chromium**, **Beautiful Soup**,
 on demand using free scraped sources. Reports retain pricing provenance, source
 failures, and reasons comparisons were rejected.
 
+Bounded watch runs collect both sources locally and summarize source health.
+Limited capture retries and optional Pinnacle bracketing are available. Bracketed
+reports require agreeing reference observations on either side of the comparison
+capture. Two agreeing observations cannot establish what happened between them.
+
 Collection, storage, matching, and reporting support moneylines, main spreads,
 and totals. Half-point spread/total calculations are tested with synthetic
 compatible settlement fixtures. Integer-line EV remains disabled until push

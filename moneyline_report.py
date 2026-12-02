@@ -19,6 +19,7 @@ COLUMNS = (
     'reference_overround', 'skew_seconds', 'method', 'max_age_seconds',
     'max_skew_seconds', 'min_ev', 'candidate_quotes', 'reference_quote',
     'candidate_listings', 'eligible_comparisons', 'qualifying_outcomes', 'outcome',
+    'role', 'health', 'attempts', 'reference_before_quote',
 )
 
 
@@ -27,22 +28,25 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
     as_of = decision_time.isoformat()
     rows = []
     records = []
+    reference_before = [] if collection.get('bracket') else None
     failures = 0
     for source in collection['sources']:
         row = {key: source[key] for key in
                ('status', 'source', 'snapshot', 'manifest', 'phase',
-                'observations', 'verified_pregame') if key in source}
+                'observations', 'verified_pregame', 'role', 'health') if key in source}
         row.update(row_type='source', as_of_utc=as_of, reason=source.get('error'),
-                   issues=json.dumps(source.get('issues', [])))
+                   issues=json.dumps(source.get('issues', [])),
+                   attempts=json.dumps(source.get('attempts', [])))
         rows.append(row)
         if source['status'] == 'completed':
             # Use only imported batches from this invocation. Old history must
             # not fill a gap left by a failed source or a missing current listing.
             _, _, batch = load_batch(archive, Path(source['manifest']))
-            records.extend(batch)
+            target = reference_before if source.get('role') == 'reference_before' else records
+            target.extend(batch)
         else:
             failures += 1
-        print(f"{row['source']}: {row['status']}"
+        print(f"{row['source']} ({row.get('role', 'primary')}): {row.get('health', row['status'])}"
               + (f" ({row['phase']}: {row['reason']})" if row['reason']
                  else f" ({row['observations']} observations)"))
 
@@ -58,7 +62,8 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
         options = {} if market == 'moneyline' else {'market': market}
         result = evaluator(records, 'draftkings', event_id, 'pinnacle', **options,
                                     as_of_utc=as_of, event_reviews=reviews['events'],
-                                    rule_bindings=reviews['rule_bindings'])
+                                    rule_bindings=reviews['rule_bindings'],
+                                    reference_before=reference_before)
         row = {key: result[key] for key in
                ('as_of_utc', 'candidate_event_id', 'canonical_event_id', 'scheduled_start_utc',
                 'method', 'max_age_seconds', 'max_skew_seconds', 'min_ev',
@@ -71,6 +76,8 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
         row.update(row_type='comparison', market=quote_market['type'], period=quote_market['period'],
                    line=quote_market['line'], candidate_quotes=json.dumps(quotes),
                    reference_quote=json.dumps(result['reference']))
+        if reference_before is not None:
+            row['reference_before_quote'] = json.dumps(result.get('reference_before'))
         if len(quotes) == 1 and row['scheduled_start_utc'] is None:
             row['scheduled_start_utc'] = quotes[0]['event']['scheduled_start_utc']
         reference = result['reference']
@@ -112,7 +119,7 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
     writer = csv.DictWriter(buffer, fieldnames=COLUMNS)
     writer.writeheader()
     writer.writerows(rows)
-    atomic_publish(output, buffer.getvalue().encode('utf-8'))
+    atomic_publish(output, buffer.getvalue().encode('utf-8'), exclusive=True)
     print(f'{status.replace("_", " ").capitalize()}. {len(candidates)} candidate listings, '
           f'{eligible} eligible comparisons, {qualifying} qualifying outcomes.')
     for reason, count in sorted(reasons.items()):

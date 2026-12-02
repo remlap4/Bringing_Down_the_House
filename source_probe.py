@@ -11,6 +11,14 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent
 
 
+def transient_navigation_error(exc):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    return isinstance(exc, (ConnectionError, TimeoutError, PlaywrightTimeout)) or any(
+        code in str(exc) for code in ('net::ERR_CONNECTION_RESET', 'net::ERR_CONNECTION_CLOSED',
+                                     'net::ERR_TIMED_OUT', 'net::ERR_INTERNET_DISCONNECTED'))
+
+
 def capture_page(page, url, folder, timeout_ms):
     folder.mkdir(parents=True, exist_ok=False)
     meta = {'requested_url': url, 'started_at_utc': datetime.now(timezone.utc).isoformat(),
@@ -20,6 +28,8 @@ def capture_page(page, url, folder, timeout_ms):
         meta['http_status'] = response.status if response else None
     except Exception as exc:
         meta['errors'].append(f'navigation: {exc}')
+        if transient_navigation_error(exc):
+            meta['transient_navigation_error'] = True
     try:
         # Network-idle is only a bounded settling aid, never evidence of complete odds.
         try:

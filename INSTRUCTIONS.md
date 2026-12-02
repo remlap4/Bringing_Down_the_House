@@ -215,6 +215,58 @@ with zero qualifying outcomes. A source failure returns status 1 with an
 audit CSV that records the failure and any successful collection. Report
 validation or write errors also return status 1 and print a diagnostic.
 
+## Bounded collection and recovery
+
+From the repository root after setup:
+
+```bash
+.venv/bin/python run.py watch --sport nba --market moneyline --runs 3 --interval-seconds 60 --retries 1
+.venv/bin/python run.py report --sport nba --market moneyline --bracket-reference --csv data/reports/bracket.csv
+```
+
+Watch collects Pinnacle and DraftKings in each round and archives and imports
+each verified capture. Choose 1–100 rounds and a 30–3600 second pause between
+rounds (default 60 seconds). Capture and retry time is additional to the pause.
+There is no sleep after the final round. Watch emits one JSON line per round
+and a final JSON line tallying each source's health. It returns 1 if any round
+has a source failure after retries. Later rounds continue after earlier failures.
+Ctrl+C ends collection with exit status 130. Watch generates collection history
+and health output. Use `report` or `moneyline` to produce a comparison CSV.
+
+The `collect`, `watch`, `report`, and `moneyline` commands accept zero to two
+retries per capture (default zero), with waits of 5 and 10 seconds. Retries
+cover timeouts, connection failures, and HTTP 408, 500, 502, 503, and 504.
+Layout or price verification failures, rate limits, access denials, offline
+replay, and archive or import failures do not trigger capture retries. Each
+attempt has its own evidence path. Health is `healthy` on successful collection,
+`recovered` on success after a retry, `degraded` if an imported batch has issues
+or no verified pregame observations, and `failed` on capture, validation,
+publication, or import failure. Check the attempt details and any validation
+issues before relying on coverage.
+
+With `--bracket-reference`, reports capture Pinnacle, DraftKings, then
+Pinnacle again. A comparison requires matching reference listing, market,
+outcome order, availability, and prices at the two endpoints. The candidate
+capture time must fall strictly between the reference times. Each reference
+must pass the age limit and be within the skew limit of the candidate. CSV
+rows identify each capture's role and include selected opening and closing
+quote provenance where available. Missing, stale, or changed references
+suppress the comparison. The closing quote supplies the reference for the
+usual eligibility checks. Capture times are observation times. Matching
+endpoints cannot establish source update times or rule out intervening movement.
+
+Concurrent runs use separate raw evidence directories, immutable archive files,
+and SQLite transactions. Use a distinct CSV path per report. Publication
+rejects a path another writer has already claimed. If SQLite stays busy and
+import fails, the manifest remains available for `history.py ingest` with the
+same archive and database paths. If collection stops before the completion
+manifest appears, the importer skips the orphan batch. Replay complete saved
+evidence with `collect --snapshot` using the original source, market, archive,
+and device label to finish publication. Incomplete raw evidence requires a fresh
+capture. Finish active writers before checking the archive for handoff. Keep
+unresolved orphan files out of a handoff and retain the associated raw evidence
+for diagnosis.
+
 ## Capture NBA box scores and grade archived quotes
 
 After setup, use the official NBA game ID (ten digits including leading zeros).

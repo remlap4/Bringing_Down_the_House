@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 from urllib.parse import urlparse
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -259,5 +260,10 @@ class PinnacleAdapter:
                 metadata = capture_page(browser.new_page(), URL, snapshot, timeout_ms=25000)
             finally:
                 browser.close()
+        status = metadata.get('http_status')
+        if status is not None and status >= 400:
+            raise HTTPError(URL, status, 'Pinnacle capture failed', None, None)
+        if metadata.get('transient_navigation_error'):
+            raise ConnectionError('; '.join(metadata['errors']))
         require(metadata['status'] == 'captured_unreviewed',
-                f"Pinnacle capture failed (HTTP {metadata.get('http_status')})")
+                f"Pinnacle capture failed (HTTP {status}): {'; '.join(metadata['errors'])}")

@@ -3,8 +3,11 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
+from time import sleep
 from typing import Protocol
+from urllib.error import HTTPError
 from uuid import uuid4
 
 from history import PublishedBatch, archive_draftkings, ingest
@@ -12,7 +15,8 @@ from moneyline_report import report_moneylines
 from matching import read_json
 from moneyline_contract import fields, require
 from pinnacle import PinnacleAdapter
-from scraper import capture_snapshot
+from scraper import URL as DRAFTKINGS_URL, capture_snapshot
+from source_probe import transient_navigation_error
 
 
 class Adapter(Protocol):
@@ -35,36 +39,86 @@ class DraftKingsAdapter:
                                           channel=channel, via_home=via_home, market=market)
 
     def capture(self, snapshot):
-        capture_snapshot(self.options, snapshot)
+        metadata = capture_snapshot(self.options, snapshot)
+        status = metadata['http_status']
+        if status is not None and status >= 400:
+            raise HTTPError(DRAFTKINGS_URL, status, 'DraftKings capture failed', None, None)
 
     def archive(self, snapshot, archive, device, evidence_path):
         return archive_draftkings(snapshot, archive, device, evidence_path, market=self.market)
 
 
-def collect(adapters, root, archive, database, device, *, saved_snapshot=None):
+def capture_with_retries(adapter, root, result, retries):
+    # Each attempt gets its own evidence directory so a retry preserves failures.
+    for attempt in range(retries + 1):
+        snapshot = root / 'data' / 'raw' / uuid4().hex / adapter.source
+        detail = {'snapshot': str(snapshot)}
+        result['snapshot'] = str(snapshot)
+        result['attempts'].append(detail)
+        try:
+            adapter.capture(snapshot)
+        except Exception as exc:
+            transient = (exc.code in (408, 500, 502, 503, 504) if isinstance(exc, HTTPError)
+                         else transient_navigation_error(exc))
+            detail.update(status='failed', error=str(exc) or type(exc).__name__,
+                          transient=transient)
+            if not transient or attempt == retries:
+                raise
+            delay = 5 * 2 ** attempt
+            detail['retry_in_seconds'] = delay
+            sleep(delay)
+        else:
+            detail['status'] = 'completed'
+            return snapshot
+
+
+def collect(adapters, root, archive, database, device, *, saved_snapshot=None,
+            retries=0, bracket=False):
     results = []
-    for adapter in adapters:
-        snapshot = saved_snapshot or root / 'data' / 'raw' / uuid4().hex / adapter.source
-        evidence_path = (snapshot / 'page.html').relative_to(root).as_posix()
-        result = {'source': adapter.source, 'snapshot': str(snapshot)}
+    captures = [(adapter, 'primary') for adapter in adapters]
+    if bracket:
+        captures[0] = (adapters[0], 'reference_before')
+        captures.append((adapters[0], 'reference_after'))
+    for adapter, role in captures:
+        result = {'source': adapter.source, 'role': role, 'attempts': []}
         results.append(result)
         phase = 'capture'
         try:
-            if saved_snapshot is None:
-                adapter.capture(snapshot)
+            snapshot = saved_snapshot or capture_with_retries(adapter, root, result, retries)
+            result['snapshot'] = str(snapshot)
+            evidence_path = (snapshot / 'page.html').relative_to(root).as_posix()
             phase = 'validate_or_archive'
             batch = adapter.archive(snapshot, archive, device, evidence_path)
             result.update(manifest=str(batch.manifest), observations=batch.observations,
                           verified_pregame=batch.verified_pregame, issues=batch.issues)
             phase = 'import'
             ingest(archive, database, manifest_path=batch.manifest)
+        except KeyboardInterrupt:
+            print(f"{adapter.source}: interrupted during {phase}. "
+                  f"Evidence: {result.get('snapshot')}. Manifest: {result.get('manifest')}.",
+                  file=sys.stderr)
+            raise
         except Exception as exc:
-            # Source failures should leave subsequent adapters runnable. Interrupts
-            # propagate so a canceled command cannot emit a successful run report.
             result.update(status='failed', phase=phase, error=str(exc) or type(exc).__name__)
         else:
             result['status'] = 'completed'
-    return {'database': str(database), 'sources': results}
+        result['health'] = ('failed' if result['status'] == 'failed' else
+                            'degraded' if result['issues'] or not result['verified_pregame'] else
+                            'recovered' if len(result['attempts']) > 1 else 'healthy')
+    return {'database': str(database), 'sources': results, 'bracket': bracket}
+
+
+def watch(adapters, root, archive, database, args):
+    health = {adapter.source: Counter() for adapter in adapters}
+    for number in range(1, args.runs + 1):
+        if number > 1:
+            sleep(args.interval_seconds)
+        report = collect(adapters, root, archive, database, args.device, retries=args.retries)
+        for source in report['sources']:
+            health[source['source']][source['health']] += 1
+        print(json.dumps({'round': number, **report}), flush=True)
+    print(json.dumps({'rounds_completed': args.runs, 'source_health': health}), flush=True)
+    return int(any(counts['failed'] for counts in health.values()))
 
 
 def main(argv=None):
@@ -79,9 +133,19 @@ def main(argv=None):
     report_command.add_argument('--market', choices=['moneyline', 'spread', 'total'], required=True)
     report_command.add_argument('--csv', type=Path, required=True)
     report_command.add_argument('--reviews', type=Path)
+    watch_command = commands.add_parser('watch', help='Collect both sources for a bounded number of rounds')
+    watch_command.add_argument('--market', choices=['moneyline', 'spread', 'total'], required=True)
+    watch_command.add_argument('--runs', type=int, required=True, help='Number of rounds (1–100)')
+    watch_command.add_argument('--interval-seconds', type=int, default=60,
+                               help='Pause between rounds (30–3600, default 60)')
     moneyline_command.add_argument('--csv', type=Path, required=True, help='Path for a new report CSV')
     moneyline_command.add_argument('--reviews', type=Path, help='JSON with reviewed event mappings and rule bindings')
-    for command in (collect_command, moneyline_command, report_command):
+    for command in (moneyline_command, report_command):
+        command.add_argument('--bracket-reference', action='store_true',
+                             help='Require matching Pinnacle quotes before and after DraftKings')
+    for command in (collect_command, moneyline_command, report_command, watch_command):
+        command.add_argument('--retries', type=int, default=0,
+                             help='Retries per transient capture failure (0–2)')
         command.add_argument('--sport', choices=['nba'], required=True)
         command.add_argument('--device', default='local', help='Non-sensitive capture device label')
         command.add_argument('--archive', type=Path, default=Path('archive'))
@@ -90,26 +154,36 @@ def main(argv=None):
         command.add_argument('--channel', choices=['chrome', 'msedge'])
         command.add_argument('--via-home', action='store_true', help='Follow DraftKings’ NBA link from its homepage')
     args = parser.parse_args(argv)
-    command = {'moneyline': moneyline_command, 'collect': collect_command, 'report': report_command}[args.command]
+    command = {'moneyline': moneyline_command, 'collect': collect_command,
+               'report': report_command, 'watch': watch_command}[args.command]
     if not args.device.strip():
         command.error('--device must contain a non-whitespace character')
+    if not 0 <= args.retries <= 2:
+        command.error('--retries must be between 0 and 2')
+    if args.command == 'watch' and not (1 <= args.runs <= 100 and 30 <= args.interval_seconds <= 3600):
+        command.error('--runs must be 1–100 and --interval-seconds must be 30–3600')
+    if args.retries and getattr(args, 'snapshot', None):
+        command.error('--retries cannot be used with --snapshot')
     root = Path.cwd()
     os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(Path(__file__).resolve().parent / '.browsers'))
-    if args.command in ('moneyline', 'report'):
+    if args.command in ('moneyline', 'report', 'watch'):
         market = getattr(args, 'market', 'moneyline')
+        archive, database = args.archive.resolve(), args.database.resolve()
+        adapters = [
+            PinnacleAdapter(headed=not args.headless, channel=args.channel, market=market),
+            DraftKingsAdapter(headed=not args.headless, channel=args.channel, via_home=args.via_home, market=market),
+        ]
+        if args.command == 'watch':
+            return watch(adapters, root, archive, database, args)
         try:
             reviews = read_json(args.reviews) if args.reviews else {'events': [], 'rule_bindings': []}
             fields(reviews, 'events rule_bindings', 'matching reviews')
             require(all(isinstance(value, list) for value in reviews.values()), 'Expected review lists')
             output = args.csv.resolve()
             require(not output.exists(), f'Report path already exists: {output}')
-            archive, database = args.archive.resolve(), args.database.resolve()
             require(output != database, 'Report and database paths must differ')
-            adapters = [
-                PinnacleAdapter(headed=not args.headless, channel=args.channel, market=market),
-                DraftKingsAdapter(headed=not args.headless, channel=args.channel, via_home=args.via_home, market=market),
-            ]
-            collection = collect(adapters, root, archive, database, args.device)
+            collection = collect(adapters, root, archive, database, args.device,
+                                 retries=args.retries, bracket=args.bracket_reference)
             return report_moneylines(collection, archive, output, reviews, market=market)
         except (ValueError, OSError) as exc:
             print(f'Market report error: {exc}', file=sys.stderr)
@@ -125,10 +199,14 @@ def main(argv=None):
         adapter = DraftKingsAdapter(headed=not args.headless, channel=args.channel,
                                     via_home=args.via_home, market=args.market)
     report = collect([adapter], root, args.archive.resolve(), args.database.resolve(), args.device,
-                     saved_snapshot=snapshot)
+                     saved_snapshot=snapshot, retries=args.retries)
     print(json.dumps(report, indent=2))
     return int(any(source['status'] == 'failed' for source in report['sources']))
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print('Collection canceled. Complete manifests remain available for ingestion.', file=sys.stderr)
+        raise SystemExit(130)

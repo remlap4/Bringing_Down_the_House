@@ -51,3 +51,47 @@ probabilities are not established true probabilities or proof of profitability.
 
 See [INSTRUCTIONS.md](INSTRUCTIONS.md) for setup, operation, data formats, and
 verification.
+
+## NBA core v1
+
+The forward evaluation baseline is `nba-core-v1`. It uses DraftKings offers
+and a Pinnacle reference, full-game pregame markets, exact matching, and
+proportional de-vigging (`proportional-v1`). The maximum quote age is 120 seconds,
+the maximum capture skew is 60 seconds, and the estimated EV display threshold
+is 2%. Use one capture per source with zero retries for the baseline. Optional
+reference bracketing changes the capture protocol and is identified in the CSV.
+Use the shipped source, team, and settlement configuration and no custom reviews
+for default runs. Preserve the source revision, dependency lock, and CLI options
+with each evaluation dataset. Keep runs with changed settings separate.
+
+Coverage is limited to NBA full-game moneylines, main spreads, and main totals.
+Only exact half-point spread and total lines can enter the EV calculation. Integer
+lines can be archived and graded. Live markets, partial games, alternate lines,
+props, and other books are outside this baseline. The CSV includes source
+failures, validation issues, comparison rejection reasons, and a summary with
+the requested market and baseline settings even when no comparison is possible.
+The shipped settlement configuration suppresses live cross-book estimates.
+
+On macOS or Linux, run these checks from the repository root. Setup normally
+downloads Python packages and Playwright Chromium. The checks after setup use
+local fixtures and mocks.
+
+```sh
+./setup.sh
+.venv/bin/python -m pip check
+.venv/bin/python moneyline_contract.py tests/fixtures/moneyline-v1.json
+.venv/bin/python run.py report --help
+.venv/bin/python -m unittest discover -q
+```
+
+With an existing local `archive/` of complete batches, check it and rebuild
+into a separate SQLite file. The rebuild replaces the contents of the named
+database. The exported CSV contains stored selections. See the operating guide
+for current-capture audit reports and their exit statuses.
+
+```sh
+mkdir -p data/release-check
+.venv/bin/python history.py --archive archive check-archive
+.venv/bin/python history.py --archive archive rebuild --database data/release-check/odds.sqlite
+.venv/bin/python history.py export --database data/release-check/odds.sqlite > data/release-check/odds.csv
+```

@@ -8,7 +8,10 @@ from pathlib import Path
 
 from history import atomic_publish, load_batch
 from moneyline_contract import timestamp
-from moneyline_ev import evaluate_moneyline, evaluate_market, quote_provenance
+from moneyline_ev import (
+    MAX_AGE_SECONDS, MAX_SKEW_SECONDS, METHOD, MIN_EV, RESEARCH_BASELINE,
+    evaluate_moneyline, evaluate_market, quote_provenance,
+)
 
 
 COLUMNS = (
@@ -20,6 +23,7 @@ COLUMNS = (
     'max_skew_seconds', 'min_ev', 'candidate_quotes', 'reference_quote',
     'candidate_listings', 'eligible_comparisons', 'qualifying_outcomes', 'outcome',
     'role', 'health', 'attempts', 'reference_before_quote',
+    'research_baseline', 'bracket_reference',
 )
 
 
@@ -112,7 +116,11 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
         status = 'no_qualifying_outcomes'
     else:
         status = 'qualifying_outcomes'
-    rows.append(dict(row_type='summary', status=status, as_of_utc=as_of,
+    # Record the decision settings even when capture failed before any comparison.
+    rows.append(dict(row_type='summary', status=status, as_of_utc=as_of, market=market,
+                     research_baseline=RESEARCH_BASELINE, method=METHOD,
+                     max_age_seconds=MAX_AGE_SECONDS, max_skew_seconds=MAX_SKEW_SECONDS,
+                     min_ev=MIN_EV, bracket_reference=reference_before is not None,
                      candidate_listings=len(candidates), eligible_comparisons=eligible,
                      qualifying_outcomes=qualifying))
     buffer = io.StringIO(newline='')

@@ -8,6 +8,14 @@ from matching import NBAEventMatcher, inspect_pair
 from moneyline_contract import ContractError, require, string, timestamp
 
 
+# These defaults define the documented NBA core research baseline.
+RESEARCH_BASELINE = 'nba-core-v1'
+METHOD = 'proportional-v1'
+MAX_AGE_SECONDS = 120
+MAX_SKEW_SECONDS = 60
+MIN_EV = 0.02
+
+
 def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_source, **settings):
     return evaluate_market(records, candidate_source, candidate_event_id, reference_source,
                            market='moneyline', **settings)
@@ -15,7 +23,8 @@ def evaluate_moneyline(records, candidate_source, candidate_event_id, reference_
 
 def evaluate_market(records, candidate_source, candidate_event_id, reference_source, *, market,
                        as_of_utc, event_reviews=(), rule_bindings=(),
-                       max_age_seconds=120, max_skew_seconds=60, min_ev=0.02,
+                       max_age_seconds=MAX_AGE_SECONDS, max_skew_seconds=MAX_SKEW_SECONDS,
+                       min_ev=MIN_EV,
                        reference_before=None):
     """Select one source pair and return eligible estimates or rejection reasons."""
     require(market in ('moneyline', 'spread', 'total'), 'Unsupported market')
@@ -31,7 +40,7 @@ def evaluate_market(records, candidate_source, candidate_event_id, reference_sou
     as_of = timestamp(as_of_utc, 'decision time')
     event_reviews = tuple(event_reviews)
     result = {
-        'method': 'proportional-v1', 'as_of_utc': as_of.isoformat(),
+        'method': METHOD, 'as_of_utc': as_of.isoformat(),
         'candidate_source': candidate_source, 'candidate_event_id': candidate_event_id,
         'reference_source': reference_source, 'max_age_seconds': max_age_seconds,
         'max_skew_seconds': max_skew_seconds, 'min_ev': min_ev,

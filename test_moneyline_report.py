@@ -107,6 +107,7 @@ class MoneylineReportTests(unittest.TestCase):
         self.assertEqual([row['role'] for row in rows[:3]],
                          ['reference_before', 'primary', 'reference_after'])
         self.assertEqual(rows[3]['status'], 'qualifying')
+        self.assertEqual(rows[-1]['bracket_reference'], 'True')
         self.assertEqual(json.loads(rows[3]['reference_before_quote'])['observation_id'],
                          opening['observation_id'])
         self.assertEqual(json.loads(rows[3]['reference_quote'])['observation_id'],
@@ -181,6 +182,23 @@ class MoneylineReportTests(unittest.TestCase):
         self.assertEqual([row['status'] for row in rows], ['failed', 'failed', 'collection_failed'])
         self.assertFalse(self.database.exists())
         self.assertFalse(self.archive.exists())
+
+    def test_report_retains_baseline_settings_when_collection_fails(self):
+        for market in ('moneyline', 'spread', 'total'):
+            with self.subTest(market=market):
+                status, _, rows = self.execute(market=market, filename=f'{market}.csv',
+                                               failed=('pinnacle', 'draftkings'))
+                self.assertEqual(status, 1)
+                summary = rows[-1]
+                self.assertEqual(
+                    {key: summary[key] for key in (
+                        'research_baseline', 'market', 'method', 'max_age_seconds',
+                        'max_skew_seconds', 'min_ev', 'bracket_reference',
+                    )},
+                    {'research_baseline': 'nba-core-v1', 'market': market,
+                     'method': 'proportional-v1', 'max_age_seconds': '120',
+                     'max_skew_seconds': '60', 'min_ev': '0.02', 'bracket_reference': 'False'},
+                )
 
     def test_report_cannot_replace_csv_claimed_after_preflight(self):
         output = self.root / 'report.csv'

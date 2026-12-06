@@ -446,6 +446,56 @@ Treat source text and odds as text when importing into a spreadsheet. Save
 exports, databases, and raw evidence under the Git-ignored `data/` directory.
 Rechecking the original prices requires the original evidence.
 
+### Query an archived NBA event
+
+After ingesting or rebuilding the local database, use `history.py export` to
+find an observation ID for the game. Use an active observation as the anchor.
+The anchor can come from another market or fall outside the requested time
+window. Each query writes a UTF-8 CSV to standard output.
+
+```sh
+.venv/bin/python historical_queries.py prices OBSERVATION_ID --market moneyline > data/local/prices.csv
+.venv/bin/python historical_queries.py coverage OBSERVATION_ID --market spread > data/local/coverage.csv
+.venv/bin/python historical_queries.py gaps OBSERVATION_ID --market spread --start 2026-11-17T20:00:00Z --end 2026-11-17T21:00:00Z --source draftkings --source pinnacle > data/local/gaps.csv
+.venv/bin/python historical_queries.py movement OBSERVATION_ID --market total > data/local/movement.csv
+```
+
+Set `--database PATH` for a different SQLite file. By default the queries
+consider all sources with active records in the database. Repeat `--source`
+to choose sources explicitly, including sources with no archived rows. Use
+`--start` and `--end` to filter by inclusive UTC observation timestamps.
+The queries use the NBA matcher described below. An ambiguous anchor exits with
+an error. Use `--reviews PATH` to apply reviewed event mappings where available.
+These are retrospective queries based on the current, non-superseded records.
+
+- **Prices** exports each archived selection with its original odds, line,
+  status, and evidence references. A later capture with the same price gets
+  its own rows.
+- **Coverage** lists the imported batches with active observations for the
+  requested market. `event_observed=1` means the batch has an observation
+  matched to the selected event. A zero means the archive has no match for
+  that event in that batch. Its evidence columns refer to a representative
+  observation from the batch. Failed captures and captures without archived
+  observations are outside this report. A zero can reflect verification
+  exclusions or unresolved identity as well as a listing absent from the page.
+- **Gaps** requires both UTC bounds. It reports elapsed intervals without an
+  archived sighting in their interior, including the time from either window
+  edge to the nearest sighting. A source with no sightings gets one row for
+  the full window. Boundary observation IDs can be joined to the prices CSV.
+  A blank ID denotes a window boundary without a sighting. These intervals
+  describe the limits of the archive. They cannot establish when a price
+  changed, whether a quote stayed available, or why a capture is missing.
+- **Movement** reports changed spread lines by canonical team and changed
+  total lines once per pair of observations. It compares consecutive sightings
+  within each source and window. It skips transitions touching a tied capture
+  time or a change in bookmaker, scheduled start, region, period, or recorded
+  settlement terms. Each row cites both captures. The elapsed time between
+  sightings may contain other moves.
+
+Manifest paths are relative to the archive root. Evidence paths and HTML
+hashes are recorded references. To inspect the original page, use the saved
+evidence from the collecting device.
+
 ### Match archived NBA markets
 
 After ingesting, find two observation IDs in the `history.py export` CSV and run:

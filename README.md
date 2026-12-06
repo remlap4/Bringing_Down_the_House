@@ -9,6 +9,11 @@ The initial focus is NBA pregame moneylines, main spreads, and totals.
 Publicly displayed odds are captured with timestamped evidence, checked against
 rendered page text, and preserved in immutable JSONL batches. A rebuildable SQLite
 database supports local history, with CSV exports for inspection and analysis.
+Use `historical_queries.py` to trace an NBA event across sources, inspect the
+archived prices and coverage, find intervals without observations, and compare
+spread or total lines between captures. The exports link back to source
+evidence. Coverage is limited to archived observations. See the
+[historical query commands](INSTRUCTIONS.md#query-an-archived-nba-event).
 
 Markets are matched by event, period, outcome, and exact line. For eligible
 pairs, the engine removes the reference bookmaker's margin proportionally and

@@ -25,7 +25,7 @@ def evaluate_market(records, candidate_source, candidate_event_id, reference_sou
                        as_of_utc, event_reviews=(), rule_bindings=(),
                        max_age_seconds=MAX_AGE_SECONDS, max_skew_seconds=MAX_SKEW_SECONDS,
                        min_ev=MIN_EV,
-                       reference_before=None):
+                       reference_before=None, team_aliases=None, settlement_registry=None):
     """Select one source pair and return eligible estimates or rejection reasons."""
     require(market in ('moneyline', 'spread', 'total'), 'Unsupported market')
     for name, value in (('candidate_source', candidate_source),
@@ -76,7 +76,7 @@ def evaluate_market(records, candidate_source, candidate_event_id, reference_sou
     if len(candidates) != 1:
         return reject('ambiguous_latest_candidate')
     candidate = candidates[0]
-    events = NBAEventMatcher(visible, event_reviews)
+    events = NBAEventMatcher(visible, event_reviews, team_aliases=team_aliases)
     _, _, teams, start = events.parts(candidate)
     if not teams or not start:
         return reject('unknown_or_duplicate_team' if not teams else 'unknown_schedule')
@@ -98,7 +98,8 @@ def evaluate_market(records, candidate_source, candidate_event_id, reference_sou
 
     try:
         match = inspect_pair(visible, candidate['observation_id'], reference['observation_id'],
-                             event_reviews=event_reviews, rule_bindings=rule_bindings)
+                             event_reviews=event_reviews, rule_bindings=rule_bindings,
+                             team_aliases=team_aliases, settlement_registry=settlement_registry)
     except ContractError as exc:
         return reject(f'invalid_pair: {exc}')
     left, right = match['quotes']

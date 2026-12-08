@@ -14,6 +14,10 @@ archived prices and coverage, find intervals without observations, and compare
 spread or total lines between captures. The exports link back to source
 evidence. Coverage is limited to archived observations. See the
 [historical query commands](INSTRUCTIONS.md#query-an-archived-nba-event).
+Use `historical_replay.py` to rerun the EV evaluator at archived capture times.
+The local JSONL audit saves the settings and quote IDs, and flags repeated
+signals so they do not inflate evaluation counts. See
+[historical EV replay](INSTRUCTIONS.md#replay-historical-ev).
 
 Markets are matched by event, period, outcome, and exact line. For eligible
 pairs, the engine removes the reference bookmaker's margin proportionally and

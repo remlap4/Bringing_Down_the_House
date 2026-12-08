@@ -496,6 +496,48 @@ Manifest paths are relative to the archive root. Evidence paths and HTML
 hashes are recorded references. To inspect the original page, use the saved
 evidence from the collecting device.
 
+### Replay historical EV
+
+After setup and local archive ingestion or rebuild, run from the repository root:
+
+```sh
+.venv/bin/python historical_replay.py --market moneyline \
+  --start 2026-11-17T20:00:00Z --end 2026-11-17T21:00:00Z \
+  --output data/local/moneyline-replay.jsonl
+```
+
+Use `--market spread` or `--market total` for the other core markets.
+`--database` defaults to `data/local/odds.sqlite`. The output path must be new.
+Both UTC bounds are optional and inclusive. At each archived DraftKings or
+Pinnacle observation time for the selected market, replay reveals simultaneous
+captures together and evaluates DraftKings listings seen within the last
+120 seconds. Earlier quotes can supply context at the start of a window. The
+evaluator applies the regular event, exact-line, settlement, age, and skew
+checks at the simulated time. This replay uses the unbracketed protocol.
+
+The first JSONL row records the configuration, including the method, thresholds,
+team aliases, settlement registry, and any event or quote-rule reviews supplied
+with `--reviews PATH`. The shipped settlement registry suppresses live
+cross-book estimates. Decision rows retain rejection reasons or estimates,
+qualifying signals, and the candidate and selected reference observation IDs
+with selection details where available. Keep exports under `data/`, especially
+when they contain local review evidence.
+
+For evaluation, count the earliest qualifying signal per canonical event,
+market type, and outcome inside the requested window. Its `evaluation_status`
+is `first`. Later qualifying signals for the same key remain in the audit as
+`duplicate`, including after a spread or total line change. Do not sum counts
+across overlapping windows. The rule addresses repeated signals and leaves
+dependence between different outcomes and markets intact.
+
+Replay uses original captured parses. Replacement parse publication times are
+unavailable, so replacements are excluded. The saved reviews and configuration
+are fixed retrospective inputs and may include knowledge unavailable at capture
+time. Replay reads odds only and produces no grades. The archive cannot verify
+price availability between observations or reconstruct listings missing from
+an archived capture. Use a bounded window for larger databases. The replay
+loads the selected market's observations and assembles the audit in memory.
+
 ### Match archived NBA markets
 
 After ingesting, find two observation IDs in the `history.py export` CSV and run:

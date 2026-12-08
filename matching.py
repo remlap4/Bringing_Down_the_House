@@ -42,9 +42,11 @@ class EventReview:
 
 
 class NBAEventMatcher:
-    def __init__(self, records, event_reviews=()):
+    def __init__(self, records, event_reviews=(), *, team_aliases=None):
         self.aliases = {}
-        for team, aliases in read_json(CONFIG / 'nba_teams.json').items():
+        if team_aliases is None:
+            team_aliases = read_json(CONFIG / 'nba_teams.json')
+        for team, aliases in team_aliases.items():
             for alias in aliases:
                 key = alias_key(alias)
                 require(key not in self.aliases, f'Duplicate NBA alias {alias}')
@@ -118,8 +120,9 @@ class NBAEventMatcher:
 
 
 class SettlementRules:
-    def __init__(self, bindings=()):
-        registry = read_json(CONFIG / 'settlement_rules.json')
+    def __init__(self, bindings=(), *, registry=None):
+        if registry is None:
+            registry = read_json(CONFIG / 'settlement_rules.json')
         self.profiles = {profile['id']: profile for profile in registry['profiles']
                          if profile['page_review_status'] == 'reviewed'}
         self.comparisons = {frozenset(row['rule_ids']): row for row in registry['comparisons']}
@@ -180,13 +183,14 @@ def load_history(database):
         """)]
 
 
-def inspect_pair(records, left_id, right_id, *, event_reviews=(), rule_bindings=()):
+def inspect_pair(records, left_id, right_id, *, event_reviews=(), rule_bindings=(),
+                 team_aliases=None, settlement_registry=None):
     require(left_id != right_id, 'Choose two distinct observations')
     by_id = {record['observation_id']: record for record in records}
     require(left_id in by_id and right_id in by_id, 'Observation missing or superseded')
     pair = [validate_observation(by_id[key]) for key in (left_id, right_id)]
-    events = NBAEventMatcher(by_id.values(), event_reviews)
-    rules = SettlementRules(rule_bindings)
+    events = NBAEventMatcher(by_id.values(), event_reviews, team_aliases=team_aliases)
+    rules = SettlementRules(rule_bindings, registry=settlement_registry)
     quotes = []
     reasons = []
     for record in pair:

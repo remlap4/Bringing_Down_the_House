@@ -1,7 +1,7 @@
 from contextlib import redirect_stdout
 from copy import deepcopy
 import csv
-from datetime import datetime
+from datetime import datetime, timedelta
 import io
 import json
 from pathlib import Path
@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import history
 import matching
+import paper_ledger
 import run
 from test_matching import binding, quote
 from test_moneyline_ev import DECISION, prices
@@ -40,7 +41,7 @@ class MoneylineReportTests(unittest.TestCase):
         prices(self.records['pinnacle'], 1.91, 1.91)
 
     def execute(self, *, failed=(), compatible=False, filename='report.csv', market='moneyline',
-                opening=None, closing_failed=False):
+                opening=None, closing_failed=False, ledger=None, recorded_at=DECISION):
         adapters = {}
         for source, record in self.records.items():
             adapter = Mock(source=source)
@@ -78,18 +79,81 @@ class MoneylineReportTests(unittest.TestCase):
               patch('run.PinnacleAdapter', return_value=adapters['pinnacle']),
               patch('run.DraftKingsAdapter', return_value=adapters['draftkings']),
               patch('moneyline_report.datetime', wraps=datetime) as clock,
+              patch('paper_ledger.datetime', wraps=datetime) as ledger_clock,
               patch('matching.read_json', side_effect=lambda path:
                     registry if path.name == 'settlement_rules.json' else read_json(path)),
               redirect_stdout(stdout)):
             clock.now.return_value = datetime.fromisoformat(DECISION)
+            ledger_clock.now.return_value = datetime.fromisoformat(recorded_at)
             command = ['moneyline'] if market == 'moneyline' else ['report', '--market', market]
             status = run.main([*command, '--sport', 'nba', '--headless',
                                '--database', str(self.database), '--archive', str(self.archive),
                                '--csv', str(output), '--reviews', str(self.reviews),
+                               *(['--paper-ledger', str(ledger)] if ledger else []),
                                *(['--bracket-reference'] if opening is not None else [])])
         with output.open(encoding='utf-8', newline='') as handle:
             rows = list(csv.DictReader(handle))
         return status, stdout.getvalue(), rows
+
+    def test_forward_ledger_keeps_first_signal_and_exports_eligible_close(self):
+        ledger = self.root / 'paper.sqlite'
+
+        def export(name, when, bindings=()):
+            reviews = self.root / 'close-reviews.json'
+            reviews.write_bytes(history.encode({'rule_bindings': list(bindings)}))
+            output = self.root / f'{name}.jsonl'
+            with patch('paper_ledger.datetime', wraps=datetime) as clock:
+                clock.now.return_value = datetime.fromisoformat(when)
+                self.assertEqual(paper_ledger.main([
+                    '--ledger', str(ledger), '--database', str(self.database),
+                    '--output', str(output), '--close-reviews', str(reviews),
+                ]), 0)
+            return [json.loads(line) for line in output.read_bytes().splitlines()]
+
+        self.assertEqual(self.execute(ledger=ledger)[0], 0)
+        late = '2026-11-17T20:04:00+00:00'
+        self.assertEqual(self.execute(ledger=ledger, compatible=True, recorded_at=late,
+                                      filename='stale.csv')[0], 0)
+        self.assertEqual(export('empty', DECISION), [])
+        self.assertEqual(self.execute(ledger=ledger, compatible=True, filename='first.csv')[0], 0)
+        prices(self.records['draftkings'], 2.20, 1.75)
+        self.set_observed(self.records['draftkings'], '20:01:30')
+        self.assertEqual(self.execute(ledger=ledger, compatible=True, filename='repeat.csv')[0], 0)
+
+        start = datetime.fromisoformat(self.records['pinnacle']['event']['scheduled_start_utc'])
+        pending, = export('pending', DECISION)
+        self.assertEqual(pending['closing_reference']['status'], 'pending_start')
+        self.assertEqual(pending['entry']['hypothetical_decimal_odds'], 2.10)
+        self.assertEqual(pending['entry']['independent_recheck'], 'not_performed')
+        missing, = export('missing', start.isoformat())
+        self.assertEqual(missing['closing_reference']['status'], 'missing')
+        self.assertIsNone(missing['closing_reference']['quote'])
+
+        def capture_at_gap(gap):
+            record = deepcopy(self.records['pinnacle'])
+            record['observed_at_utc'] = (start - timedelta(seconds=gap)).isoformat()
+            if not gap:
+                record['event']['status'] = 'live'
+            record['run_id'] = history.identifier('pinnacle', record['provenance']['html_sha256'],
+                                                  record['observed_at_utc'])
+            record['observation_id'] = history.observation_id(record)
+            history.publish_verified_batch(self.archive, 'offline', [record], 1, [])
+            return record
+
+        outside, close, unreviewed, at_start = map(capture_at_gap, (301, 300, 30, 0))
+        history.ingest(self.archive, self.database, rebuild=True)
+        reviews = [binding(row) for row in (outside, at_start)]
+        still_missing, = export('outside', start.isoformat(), reviews)
+        self.assertEqual(still_missing['closing_reference']['status'], 'missing')
+        observed, = export('observed', start.isoformat(), [*reviews, binding(close)])
+        self.assertEqual(observed['decision'], pending['decision'])
+        proxy = observed['closing_reference']
+        self.assertEqual(proxy['quote']['observation_id'], close['observation_id'])
+        self.assertEqual(proxy['gap_seconds'], 300)
+        self.assertEqual(proxy['quality'], 'scheduled_start_proxy')
+        self.assertEqual(proxy['selection']['participant_index'], 1)
+        latest, = export('latest', start.isoformat(), [*reviews, binding(close), binding(unreviewed)])
+        self.assertEqual(latest['closing_reference']['gap_seconds'], 30)
 
     def set_observed(self, record, observed):
         record['observed_at_utc'] = f'2026-11-17T{observed}+00:00'

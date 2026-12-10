@@ -18,6 +18,10 @@ Use `historical_replay.py` to rerun the EV evaluator at archived capture times.
 The local JSONL audit saves the settings and quote IDs, and flags repeated
 signals so they do not inflate evaluation counts. See
 [historical EV replay](INSTRUCTIONS.md#replay-historical-ev).
+Current reports can also record forward paper signals in a separate local
+ledger. Its offline export shows whether a reviewed Pinnacle observation was
+available near the scheduled start and labels the entry price as hypothetical.
+See the [paper ledger workflow](INSTRUCTIONS.md#record-forward-paper-signals).
 
 Markets are matched by event, period, outcome, and exact line. For eligible
 pairs, the engine removes the reference bookmaker's margin proportionally and

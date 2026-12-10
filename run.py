@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
@@ -143,6 +144,7 @@ def main(argv=None):
     for command in (moneyline_command, report_command):
         command.add_argument('--bracket-reference', action='store_true',
                              help='Require matching Pinnacle quotes before and after DraftKings')
+        command.add_argument('--paper-ledger', type=Path, help='Record qualifying forward paper signals')
     for command in (collect_command, moneyline_command, report_command, watch_command):
         command.add_argument('--retries', type=int, default=0,
                              help='Retries per transient capture failure (0–2)')
@@ -182,10 +184,15 @@ def main(argv=None):
             output = args.csv.resolve()
             require(not output.exists(), f'Report path already exists: {output}')
             require(output != database, 'Report and database paths must differ')
+            ledger = args.paper_ledger.resolve() if args.paper_ledger else None
+            if ledger:
+                require(not args.retries and not args.bracket_reference,
+                        'Paper ledger requires the unbracketed zero-retry protocol')
+                require(ledger not in (database, output), 'Paper ledger requires a separate database path')
             collection = collect(adapters, root, archive, database, args.device,
                                  retries=args.retries, bracket=args.bracket_reference)
-            return report_moneylines(collection, archive, output, reviews, market=market)
-        except (ValueError, OSError) as exc:
+            return report_moneylines(collection, archive, output, reviews, market=market, ledger=ledger)
+        except (ValueError, OSError, sqlite3.Error) as exc:
             print(f'Market report error: {exc}', file=sys.stderr)
             return 1
     snapshot = args.snapshot.resolve() if args.snapshot else None

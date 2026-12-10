@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 
 from history import atomic_publish, load_batch
+import matching
 from moneyline_contract import timestamp
 from moneyline_ev import (
     MAX_AGE_SECONDS, MAX_SKEW_SECONDS, METHOD, MIN_EV, RESEARCH_BASELINE,
     evaluate_moneyline, evaluate_market, quote_provenance,
 )
+from paper_ledger import record_signals
 
 
 COLUMNS = (
@@ -27,7 +29,7 @@ COLUMNS = (
 )
 
 
-def report_moneylines(collection, archive, output, reviews, *, market='moneyline'):
+def report_moneylines(collection, archive, output, reviews, *, market='moneyline', ledger=None):
     decision_time = datetime.now(timezone.utc)
     as_of = decision_time.isoformat()
     rows = []
@@ -61,12 +63,17 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
             candidates[record['event']['source_event_id']].append(record)
     reasons = Counter()
     eligible = qualifying = 0
+    decisions = []
+    settings = {'event_reviews': reviews['events'], 'rule_bindings': reviews['rule_bindings']}
+    if ledger is not None:
+        # Use the same configuration for evaluation and durable entry evidence.
+        settings.update(team_aliases=matching.read_json(matching.CONFIG / 'nba_teams.json'),
+                        settlement_registry=matching.read_json(matching.CONFIG / 'settlement_rules.json'))
     for event_id, listings in sorted(candidates.items()):
         evaluator = evaluate_moneyline if market == 'moneyline' else evaluate_market
         options = {} if market == 'moneyline' else {'market': market}
         result = evaluator(records, 'draftkings', event_id, 'pinnacle', **options,
-                                    as_of_utc=as_of, event_reviews=reviews['events'],
-                                    rule_bindings=reviews['rule_bindings'],
+                                    as_of_utc=as_of, **settings,
                                     reference_before=reference_before)
         row = {key: result[key] for key in
                ('as_of_utc', 'candidate_event_id', 'canonical_event_id', 'scheduled_start_utc',
@@ -95,6 +102,10 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
             continue
         eligible += 1
         qualifying += len(result['signals'])
+        if ledger is not None and result['signals']:
+            candidate = next(record for record in listings
+                             if record['observation_id'] == result['candidate']['observation_id'])
+            decisions.append((result, candidate))
         for estimate in result['estimates']:
             qualifies = estimate in result['signals']
             rows.append(dict(
@@ -127,6 +138,8 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
     writer = csv.DictWriter(buffer, fieldnames=COLUMNS)
     writer.writeheader()
     writer.writerows(rows)
+    if ledger is not None:
+        record_signals(ledger, decisions, settings)
     atomic_publish(output, buffer.getvalue().encode('utf-8'), exclusive=True)
     print(f'{status.replace("_", " ").capitalize()}. {len(candidates)} candidate listings, '
           f'{eligible} eligible comparisons, {qualifying} qualifying outcomes.')

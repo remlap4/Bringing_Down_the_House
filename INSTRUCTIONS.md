@@ -538,6 +538,60 @@ price availability between observations or reconstruct listings missing from
 an archived capture. Use a bounded window for larger databases. The replay
 loads the selected market's observations and assembles the audit in memory.
 
+### Record forward paper signals
+
+After setup, opt in during a current NBA market report. Keep the same local
+ledger across runs and markets. The command uses the unbracketed zero-retry
+capture protocol. The shipped settlement rules still suppress live signals.
+
+```sh
+./run.sh report --sport nba --market moneyline --csv data/paper-report.csv \
+  --paper-ledger data/local/paper.sqlite
+```
+
+Use a new CSV path for each report. The SQLite ledger keeps the first
+qualifying signal per canonical event, market type, and outcome under
+`nba-core-paper-v1`. A later change in a spread or total line cannot create
+a second signal for that outcome. Keep event mappings consistent across
+runs and use one ledger per evaluation dataset. The ledger saves the exact
+line, decision and recording times, quote provenance, and evaluation settings.
+Reports use current captures and check that both quotes are still fresh
+and the scheduled start is still in the future when recording. Historical
+replay does not write to this ledger. Preserve the ledger separately from the
+rebuildable odds database.
+
+The hypothetical entry price is the qualifying displayed DraftKings price.
+The entry rule requires a fresh check of the same available selection and
+exact line at the same or better odds before scheduled start. A worse price,
+changed line, or unavailable selection fails that rule. The report checks
+the original captured price and freshness. It does not perform an independent
+entry recheck, so the ledger marks availability as observed only and records no
+confirmed fills. Displayed prices give no assurance of account availability,
+limits, or execution. The ledger commits independently of the CSV. If CSV
+publication fails, recorded signals remain in the ledger.
+
+After collecting and importing more odds, export the ledger and closing
+references offline. Supply `--close-reviews PATH` if additional close quotes
+have reviewed rule bindings. The file uses a JSON object with a
+`rule_bindings` array in the same format as report reviews. The entry's
+rule registry, event mappings, and original evidence stay fixed.
+
+```sh
+.venv/bin/python paper_ledger.py --ledger data/local/paper.sqlite \
+  --database data/local/odds.sqlite --output data/paper-closes.jsonl
+```
+
+The closing reference is the latest original observation from the same
+Pinnacle listing, strictly before the saved scheduled start and at most
+300 seconds earlier. It must show a verified, available pregame market
+matching the saved event, exact line, outcome, and settlement rules.
+The export leaves the quote and gap null when no eligible observation exists,
+when equally recent eligible quotes are ambiguous, or while the scheduled
+start is pending. An observed close includes its quote evidence and gap in
+seconds and is labeled a scheduled-start proxy. Sparse collection, schedule
+changes, and missing quote reviews can reduce coverage. The proxy does not
+establish the actual tipoff time or the bookmaker's last offered price.
+
 ### Match archived NBA markets
 
 After ingesting, find two observation IDs in the `history.py export` CSV and run:

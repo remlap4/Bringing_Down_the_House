@@ -22,6 +22,11 @@ Current reports can also record forward paper signals in a separate local
 ledger. Its offline export shows whether a reviewed Pinnacle observation was
 available near the scheduled start and labels the entry price as hypothetical.
 See the [paper ledger workflow](INSTRUCTIONS.md#record-forward-paper-signals).
+Use `paper_evaluation.py` to join a saved export to local NBA scores and
+measure estimated EV, closing-price differences, calibration, prediction loss,
+and simulated returns on separate chronological samples. The report counts
+missing evidence and estimates return uncertainty by resampling whole games.
+See [offline paper evaluation](INSTRUCTIONS.md#evaluate-forward-paper-signals).
 
 Markets are matched by event, period, outcome, and exact line. For eligible
 pairs, the engine removes the reference bookmaker's margin proportionally and

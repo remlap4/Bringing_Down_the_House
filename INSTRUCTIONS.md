@@ -592,6 +592,67 @@ seconds and is labeled a scheduled-start proxy. Sparse collection, schedule
 changes, and missing quote reviews can reduce coverage. The proxy does not
 establish the actual tipoff time or the bookmaker's last offered price.
 
+### Evaluate forward paper signals
+
+After setup, save the paper closing export and the local NBA result revisions.
+For importing saved box scores, see
+[Capture NBA box scores and grade archived quotes](#capture-nba-box-scores-and-grade-archived-quotes).
+Create a local JSON object that maps each saved
+`decision.canonical_event_id` to its official ten-digit NBA game ID as a string.
+Use one canonical event per NBA game. An empty mapping (`{}`) still lets you
+inspect EV and closing prices. Unmapped games and games without usable result
+revisions remain pending. Grading checks teams, start, roles, and saved matching
+and settlement evidence. Rescheduled games may need an NBA listing mapping in
+the event review saved with the signal.
+
+Choose and record the UTC holdout start before inspecting holdout outcomes.
+Run the tuning report first and use the holdout only after freezing settings.
+Keep datasets produced with different protocols or thresholds separate.
+
+```sh
+.venv/bin/python paper_evaluation.py --closes data/paper-closes.jsonl \
+  --game-map data/paper-games.json --store data/local/results \
+  --holdout-start 2026-12-01T00:00:00Z --as-of 2026-12-11T00:00:00Z \
+  --partition tuning > data/paper-tuning.json
+```
+
+Use `--partition holdout` and a separate output path for the final evaluation.
+Tuning requires every saved scheduled start for the game to precede the split.
+Holdout requires every recording time for the game to be at or after the split.
+Games crossing the split are excluded as a whole. Holdout recordings must
+precede the exclusive `--as-of` time. Grading uses the latest revision captured
+strictly before the split for tuning, or strictly before `--as-of` for holdout.
+A withdrawn final can return to pending. A close must also precede the
+applicable cutoff and follow the entry recording. Reviews in the saved close
+export may have been applied retrospectively. Keep the export, map, and
+immutable revision files with the command arguments to reproduce the report.
+
+The JSON includes per-signal grades, revision and observation identifiers,
+input hashes, sample and game counts, and coverage by closing status and
+grading outcome. It summarizes the whole sample and each represented market.
+EV and closing-price distributions include quartiles. The closing measure is
+hypothetical entry decimal odds divided by observed closing decimal odds
+minus one. A positive value means the entry offered a higher payout for the
+same selection and line. The comparison uses raw quoted odds, which include
+book margin. It gives no estimate of a true probability.
+
+Calibration compares mean saved probabilities with win rates in ten fixed
+probability bands. Brier score and natural-log loss use wins and losses.
+The simulation credits decimal odds minus one for a win and debits one unit
+for a loss. Pushes contribute zero profit and one unit of turnover. Voids
+contribute zero profit and zero turnover. Pending signals stay out of return
+calculations. Return per unit uses aggregate profit divided by turnover. The
+95% percentile interval resamples whole games 2,000 times with a fixed seed
+and appears only when at least two games contribute turnover. Outcomes within
+games can depend on each other, and games can share teams, dates, and market
+conditions. The bootstrap assumes independence across games and may give a
+poor estimate with sparse or selective data. Empty metrics appear as null.
+
+These results apply only to saved qualifying paper signals. Missing scores and
+closing proxies can change which signals enter each metric. Full-game research
+grades cannot account for every sportsbook-specific settlement exception.
+Entry availability, fills, and profitability remain unverified.
+
 ### Match archived NBA markets
 
 After ingesting, find two observation IDs in the `history.py export` CSV and run:

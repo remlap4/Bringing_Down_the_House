@@ -108,7 +108,8 @@ def record_result(store, body, game_id, observed_at):
     return row
 
 
-def grade_market(records, observation_id, result, *, event_reviews=()):
+def grade_market(records, observation_id, result, *, event_reviews=(), team_aliases=None,
+                 settlement_rules=None):
     quote = next((row for row in records if row['observation_id'] == observation_id), None)
     require(quote is not None, 'Observation missing or superseded')
     validate_observation(quote)
@@ -129,7 +130,18 @@ def grade_market(records, observation_id, result, *, event_reviews=()):
         output['reason'] = reason
         return output
 
-    if (market['period'] != 'full_game' or market['overtime_included'] is False
+    period, overtime = market['period'], market['overtime_included']
+    if settlement_rules is not None:
+        # The paper entry may have unresolved raw labels and an exact reviewed
+        # binding. Resolve those labels without changing the archived payload.
+        rule_id, issue = settlement_rules.bind(quote)
+        if issue:
+            return pending(issue)
+        profile = settlement_rules.profiles[rule_id]
+        period, overtime = profile['period'], profile['overtime_included']
+        if overtime is not True:
+            return pending('unsupported_settlement_profile')
+    if (period != 'full_game' or overtime is False
             or quote['event']['status'] != 'pregame' or quote['verification']['price_check'] != 'passed'
             or any(side['status'] != 'available' for side in quote['selections'])):
         return pending('unsupported_or_unverified_quote')
@@ -142,7 +154,7 @@ def grade_market(records, observation_id, result, *, event_reviews=()):
 
     # Put the box score through the same exact-start and reviewed-reschedule
     # identity checks as the odds. Participant order never sets the handicap.
-    matcher = NBAEventMatcher(records, event_reviews)
+    matcher = NBAEventMatcher(records, event_reviews, team_aliases=team_aliases)
     aliases_by_team = {team: name for name, team in matcher.aliases.items()}
     if any(team not in aliases_by_team for team in result['teams'].values()):
         return pending('unknown_result_team')

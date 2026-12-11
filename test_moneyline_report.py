@@ -6,6 +6,8 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -14,8 +16,10 @@ import history
 import matching
 import paper_ledger
 import run
+from results import record_result
 from test_matching import binding, quote
 from test_moneyline_ev import DECISION, prices
+from test_results import CAPTURE, FIXTURE, GAME, box_score
 
 
 class MoneylineReportTests(unittest.TestCase):
@@ -154,6 +158,29 @@ class MoneylineReportTests(unittest.TestCase):
         self.assertEqual(proxy['selection']['participant_index'], 1)
         latest, = export('latest', start.isoformat(), [*reviews, binding(close), binding(unreviewed)])
         self.assertEqual(latest['closing_reference']['gap_seconds'], 30)
+
+        store = self.root / 'results'
+        record_result(store, FIXTURE.read_bytes(), GAME, CAPTURE)
+        record_result(store, box_score(gameStatusText='Suspended'), GAME, '2026-11-19T04:00:00Z')
+        game_map = self.root / 'games.json'
+        game_map.write_bytes(history.encode({observed['decision']['canonical_event_id']: GAME}))
+        command = [sys.executable, 'paper_evaluation.py', '--closes', str(self.root / 'latest.jsonl'),
+                   '--game-map', str(game_map), '--store', str(store), '--partition', 'holdout',
+                   '--holdout-start', '2026-11-17T00:00:00Z']
+        output = subprocess.check_output(command + ['--as-of', '2026-11-19T04:00:00Z'])
+        self.assertEqual(output, subprocess.check_output(
+            command + ['--as-of', '2026-11-19T04:00:00Z']))
+        evaluation = json.loads(output)
+        signal, = evaluation['signals']
+        self.assertEqual(signal['result_revision'], 1)
+        self.assertEqual(signal['grade'], 'win', signal)
+        self.assertAlmostEqual(signal['profit_units'], 1.10)
+        self.assertAlmostEqual(signal['closing_price_ratio_minus_one'], 2.10 / 1.91 - 1)
+        self.assertAlmostEqual(evaluation['overall']['estimated_ev']['mean'], 0.05)
+        self.assertAlmostEqual(evaluation['overall']['brier'], 0.25)
+        revised = json.loads(subprocess.check_output(command + ['--as-of', '2026-11-19T04:01:00Z']))
+        self.assertEqual(revised['signals'][0]['grade'], 'pending')
+        self.assertIsNone(revised['overall']['simulated_returns']['return_per_unit'])
 
     def set_observed(self, record, observed):
         record['observed_at_utc'] = f'2026-11-17T{observed}+00:00'

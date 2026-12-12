@@ -10,3 +10,5 @@ data/
 /scripts/
 /.daily-work/
 /ROADMAP.md
+
+.DS_Store

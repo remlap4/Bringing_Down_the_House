@@ -19,6 +19,7 @@ MAX_CLOSE_GAP_SECONDS = 300
 
 
 def record_signals(path, decisions, settings):
+    inserted = []
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("""
@@ -60,11 +61,70 @@ def record_signals(path, decisions, settings):
                         'recheck_rule': 'same_available_selection_at_same_or_better_odds_before_start',
                     },
                 }
-                connection.execute("""
+                cursor = connection.execute("""
                     INSERT INTO paper_signals_v1 VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT (policy, event, market, outcome) DO NOTHING
                 """, (POLICY, decision['canonical_event_id'], payload['market'],
                       estimate['outcome'], encode(payload).decode('utf-8')))
+                if cursor.rowcount:
+                    inserted.append(payload)
+    return inserted
+
+
+def check_price(entry, records, now):
+    original = entry['candidate_record']
+    event = original['event']
+    matches = [row for row in records if row['source'] == original['source']
+               and row['bookmaker'] == original['bookmaker']
+               and row['event']['source_event_id'] == event['source_event_id']
+               and row['market']['type'] == entry['market']]
+    if len(matches) != 1:
+        return ('ambiguous' if matches else 'missing'), None
+    row, = matches
+    observed = observation_time(row)
+    start = timestamp(entry['decision']['scheduled_start_utc'], 'start')
+    recorded = timestamp(entry['recorded_at_utc'], 'recorded')
+    began = timestamp(row['provenance']['capture_started_at_utc'], 'recheck start')
+    if (row['run_id'] == original['run_id'] or row['observation_id'] == original['observation_id']
+            or not recorded < began <= observed <= now < start
+            or (now - recorded).total_seconds() > entry['decision']['max_age_seconds']):
+        return 'invalid_time_or_capture', row
+    if (any(row['event'][key] != event[key] for key in
+            ('league', 'participants', 'scheduled_start_utc', 'status'))
+            or row['market'] != original['market']):
+        return 'changed_event_or_market', row
+    offer = entry['signal']['candidate_selection']
+    for side in row['selections']:
+        if all(side.get(k) == offer.get(k) for k in ('participant_index', 'outcome', 'source_selection_id')):
+            if side['status'] != 'available':
+                return 'unavailable', row
+            if row['verification']['price_check'] != 'passed' or event['status'] != 'pregame':
+                return 'unverified', row
+            return ('passed' if side['decimal_odds'] >= offer['decimal_odds'] else 'worse_price'), row
+    return 'changed_selection', row
+
+
+def save_rechecks(path, entries, source, records):
+    """Attach one follow-up to each newly committed signal, preserving the original price."""
+    checks = {}
+    with closing(sqlite3.connect(path)) as connection, connection:
+        now = datetime.now(timezone.utc)
+        for entry in entries:
+            status, row = (check_price(entry, records, now) if source['status'] == 'completed'
+                           else ('capture_failed', None))
+            decision = entry['decision']
+            outcome = entry['signal']['outcome']
+            key = (POLICY, decision['canonical_event_id'], entry['market'], outcome)
+            original = encode(entry).decode()
+            entry['entry'].update(independent_recheck=status, checked_at_utc=now.isoformat(),
+                                  recheck_source=source, recheck_record=row)
+            cursor = connection.execute("""
+                UPDATE paper_signals_v1 SET payload=?
+                WHERE policy=? AND event=? AND market=? AND outcome=? AND payload=?
+            """, (encode(entry).decode(), *key, original))
+            require(cursor.rowcount == 1, 'Paper entry changed before recheck')
+            checks[decision['candidate_event_id'], outcome] = status
+    return checks
 
 
 def closing_reference(entry, records, close_bindings, as_of):

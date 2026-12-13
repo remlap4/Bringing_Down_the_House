@@ -545,8 +545,8 @@ ledger across runs and markets. The command uses the unbracketed zero-retry
 capture protocol. The shipped settlement rules still suppress live signals.
 
 ```sh
-./run.sh report --sport nba --market moneyline --csv data/paper-report.csv \
-  --paper-ledger data/local/paper.sqlite
+.venv/bin/python run.py report --sport nba --market moneyline --csv data/paper-report.csv \
+  --paper-ledger data/local/paper.sqlite --recheck-entry
 ```
 
 Use a new CSV path for each report. The SQLite ledger keeps the first
@@ -563,12 +563,47 @@ rebuildable odds database.
 The hypothetical entry price is the qualifying displayed DraftKings price.
 The entry rule requires a fresh check of the same available selection and
 exact line at the same or better odds before scheduled start. A worse price,
-changed line, or unavailable selection fails that rule. The report checks
-the original captured price and freshness. It does not perform an independent
-entry recheck, so the ledger marks availability as observed only and records no
-confirmed fills. Displayed prices give no assurance of account availability,
-limits, or execution. The ledger commits independently of the CSV. If CSV
-publication fails, recorded signals remain in the ledger.
+changed line, or unavailable selection fails that rule. With
+`--recheck-entry`, each report that inserts new ledger rows makes one more
+DraftKings capture for those rows. It must begin after recording and finish
+within 120 seconds of recording and before tipoff. The same event, participants,
+market, line and selection must remain verified and available. The CSV
+`entry_recheck` column and ledger distinguish a pass, worse price, unavailable
+selection, changed identity, missing or ambiguous listing, invalid timing,
+unverified price or failed capture. A capture failure returns a nonzero status.
+The ledger retains the original price and follow-up evidence separately.
+A skipped or interrupted check leaves `not_performed` in the ledger. Repeated
+signals never replace the first entry. Even a pass is a displayed observation.
+All simulated returns still use the initial hypothetical price and assume
+no confirmed fills. The ledger commits independently of CSV publication.
+
+#### Audit signal quality before evaluation
+
+Before starting a dataset, record its UTC split, sources, markets, sampling
+schedule, review evidence and protocol. Keep all reports, including failed
+runs, in a dedicated directory. For the prospective NBA core study the split
+is **2027-02-01T00:00:00Z**. Use the same split for paper evaluation.
+Use only reviewed compatible pairs and the unbracketed zero-retry protocol
+with entry rechecks. Retain the proportional 2% baseline during collection.
+Do not inspect holdout outcomes before freezing settings. If evidence is
+insufficient, leave validation pending and predeclare a new study before
+collecting more tuning data. Never move the split in response to results.
+
+```sh
+.venv/bin/python signal_quality.py --holdout-start 2027-02-01T00:00:00Z data/tuning/*.csv
+```
+
+Supply distinct report CSVs for one market. The audit reads no game results.
+Only eligible pairs with report time and scheduled start before the split
+contribute estimates. Games with a known crossing schedule are excluded.
+Proportional removal divides each implied probability by their sum.
+Additive removal subtracts half the excess over one from each probability.
+Counts use positive EV, at least 2% and at least 5%. Repeated observations
+count separately, so compare the distinct game count too. Source failures
+are counted by source and role before the split. Rejection reasons include
+stale quotes and excessive skew. Rechecks cover new baseline signals only.
+A missing check gives no availability evidence. A worse price can indicate
+a short-lived offer but does not establish the cause or profitability.
 
 After collecting and importing more odds, export the ledger and closing
 references offline. Supply `--close-reviews PATH` if additional close quotes
@@ -612,7 +647,7 @@ Keep datasets produced with different protocols or thresholds separate.
 ```sh
 .venv/bin/python paper_evaluation.py --closes data/paper-closes.jsonl \
   --game-map data/paper-games.json --store data/local/results \
-  --holdout-start 2026-12-01T00:00:00Z --as-of 2026-12-11T00:00:00Z \
+  --holdout-start 2027-02-01T00:00:00Z --as-of 2027-02-01T00:00:00Z \
   --partition tuning > data/paper-tuning.json
 ```
 

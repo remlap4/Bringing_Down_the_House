@@ -21,6 +21,9 @@ signals so they do not inflate evaluation counts. See
 Current reports can also record forward paper signals in a separate local
 ledger. Its offline export shows whether a reviewed Pinnacle observation was
 available near the scheduled start and labels the entry price as hypothetical.
+With `--recheck-entry`, a second DraftKings capture checks the displayed
+price after recording. Use `signal_quality.py` to compare proportional and
+additive margin removal, threshold counts and failed rechecks on tuning CSVs.
 See the [paper ledger workflow](INSTRUCTIONS.md#record-forward-paper-signals).
 Use `paper_evaluation.py` to join a saved export to local NBA scores and
 measure estimated EV, closing-price differences, calibration, prediction loss,

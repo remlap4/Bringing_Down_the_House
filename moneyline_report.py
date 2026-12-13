@@ -13,7 +13,7 @@ from moneyline_ev import (
     MAX_AGE_SECONDS, MAX_SKEW_SECONDS, METHOD, MIN_EV, RESEARCH_BASELINE,
     evaluate_moneyline, evaluate_market, quote_provenance,
 )
-from paper_ledger import record_signals
+from paper_ledger import record_signals, save_rechecks
 
 
 COLUMNS = (
@@ -25,11 +25,11 @@ COLUMNS = (
     'max_skew_seconds', 'min_ev', 'candidate_quotes', 'reference_quote',
     'candidate_listings', 'eligible_comparisons', 'qualifying_outcomes', 'outcome',
     'role', 'health', 'attempts', 'reference_before_quote',
-    'research_baseline', 'bracket_reference',
+    'research_baseline', 'bracket_reference', 'entry_recheck',
 )
 
 
-def report_moneylines(collection, archive, output, reviews, *, market='moneyline', ledger=None):
+def report_moneylines(collection, archive, output, reviews, *, market='moneyline', ledger=None, recapture=None):
     decision_time = datetime.now(timezone.utc)
     as_of = decision_time.isoformat()
     rows = []
@@ -116,6 +116,25 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
                 reference_decimal_odds=estimate['reference_selection']['decimal_odds'],
             ))
 
+    if ledger is not None:
+        inserted = record_signals(ledger, decisions, settings)
+        if inserted and recapture:
+            source = recapture()
+            batch = []
+            if source['status'] == 'completed':
+                _, _, batch = load_batch(archive, Path(source['manifest']))
+            else:
+                failures += 1
+            checks = save_rechecks(ledger, inserted, source, batch)
+            rows.append(dict(row_type='source', role='entry_recheck', source=source['source'],
+                             status=source['status'], health=source['health'], phase=source.get('phase'),
+                             reason=source.get('error'), manifest=source.get('manifest'),
+                             attempts=json.dumps(source['attempts']),
+                             as_of_utc=datetime.now(timezone.utc).isoformat()))
+            for row in rows:
+                if row['status'] == 'qualifying':
+                    row['entry_recheck'] = checks.get((row['candidate_event_id'], row['outcome']))
+
     if failures:
         status = ('collection_failed' if failures == len(collection['sources'])
                   else 'partial_collection_failure')
@@ -138,8 +157,6 @@ def report_moneylines(collection, archive, output, reviews, *, market='moneyline
     writer = csv.DictWriter(buffer, fieldnames=COLUMNS)
     writer.writeheader()
     writer.writerows(rows)
-    if ledger is not None:
-        record_signals(ledger, decisions, settings)
     atomic_publish(output, buffer.getvalue().encode('utf-8'), exclusive=True)
     print(f'{status.replace("_", " ").capitalize()}. {len(candidates)} candidate listings, '
           f'{eligible} eligible comparisons, {qualifying} qualifying outcomes.')

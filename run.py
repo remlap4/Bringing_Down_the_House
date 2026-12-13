@@ -144,6 +144,8 @@ def main(argv=None):
     for command in (moneyline_command, report_command):
         command.add_argument('--bracket-reference', action='store_true',
                              help='Require matching Pinnacle quotes before and after DraftKings')
+        command.add_argument('--recheck-entry', action='store_true',
+                             help='Capture DraftKings again after recording new paper signals')
         command.add_argument('--paper-ledger', type=Path, help='Record qualifying forward paper signals')
     for command in (collect_command, moneyline_command, report_command, watch_command):
         command.add_argument('--retries', type=int, default=0,
@@ -185,13 +187,18 @@ def main(argv=None):
             require(not output.exists(), f'Report path already exists: {output}')
             require(output != database, 'Report and database paths must differ')
             ledger = args.paper_ledger.resolve() if args.paper_ledger else None
+            require(not args.recheck_entry or ledger, '--recheck-entry requires --paper-ledger')
             if ledger:
                 require(not args.retries and not args.bracket_reference,
                         'Paper ledger requires the unbracketed zero-retry protocol')
                 require(ledger not in (database, output), 'Paper ledger requires a separate database path')
             collection = collect(adapters, root, archive, database, args.device,
                                  retries=args.retries, bracket=args.bracket_reference)
-            return report_moneylines(collection, archive, output, reviews, market=market, ledger=ledger)
+            def recapture():
+                return collect([adapters[1]], root, archive, database, args.device)['sources'][0]
+
+            return report_moneylines(collection, archive, output, reviews, market=market,
+                                     ledger=ledger, recapture=recapture if args.recheck_entry else None)
         except (ValueError, OSError, sqlite3.Error) as exc:
             print(f'Market report error: {exc}', file=sys.stderr)
             return 1
